@@ -1,0 +1,36 @@
+# Generated images, PSDs, and working project data
+_work/
+parts/
+raw_generated/
+gui_project/
+output_api/
+api_raw/
+api_parts/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.psd
+*.psb
+
+# One-off character-specific scripts
+process_parts.py
+
+# API keys, secrets, environment files
+.env
+.env.*
+*.key
+*secret*
+*api_key*
+credentials.json
+
+# Python / OS / IDE
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

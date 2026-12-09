@@ -1,0 +1,1266 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Live2D パーツ分け & PSD書き出しスタジオ</title>
+<style>
+  :root {
+    --bg: #11131a;
+    --panel: #191d28;
+    --panel2: #222736;
+    --border: #2e354a;
+    --text: #e6eaf5;
+    --muted: #93a0bc;
+    --accent: #7c6cff;
+    --accent-hover: #9184ff;
+    --green: #2ecc71;
+    --danger: #e74c3c;
+    --warn: #f39c12;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  header {
+    height: 56px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  header h1 {
+    font-size: 15px;
+    margin: 0;
+    white-space: nowrap;
+    letter-spacing: 0.02em;
+  }
+  .spacer { flex: 1; }
+  input, select, textarea {
+    background: #12151e;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 12px;
+    font-family: inherit;
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  button {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 12px;
+    cursor: pointer;
+    font-weight: 600;
+    transition: 0.15s;
+    white-space: nowrap;
+  }
+  button:hover { background: #2c3347; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  button.primary:hover { background: var(--accent-hover); }
+  button.success {
+    background: #1f9d55;
+    border-color: #1f9d55;
+    color: #fff;
+  }
+  button.success:hover { background: #27ae60; }
+  button.danger {
+    background: #8c2a24;
+    border-color: #a8322a;
+    color: #fff;
+  }
+  button.sm { padding: 3px 7px; font-size: 11px; }
+
+  .workspace {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+  .left-panel {
+    width: 330px;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .section {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .section-title {
+    font-size: 11px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .dropzone {
+    border: 2px dashed var(--border);
+    border-radius: 8px;
+    padding: 14px 10px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .dropzone:hover, .dropzone.dragover {
+    border-color: var(--accent);
+    background: rgba(124, 108, 255, 0.08);
+    color: var(--text);
+  }
+  .btn-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  .btn-row > button { flex: 1; }
+
+  .layer-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px;
+  }
+  .layer-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    margin-bottom: 3px;
+    background: rgba(255,255,255,0.02);
+  }
+  .layer-item:hover { background: rgba(255,255,255,0.05); }
+  .layer-item.active {
+    background: rgba(124, 108, 255, 0.16);
+    border-color: var(--accent);
+  }
+  .thumb {
+    width: 30px;
+    height: 30px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background-image: linear-gradient(45deg, #2a2f3e 25%, transparent 25%),
+      linear-gradient(-45deg, #2a2f3e 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2a2f3e 75%),
+      linear-gradient(-45deg, transparent 75%, #2a2f3e 75%);
+    background-size: 10px 10px;
+    background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+    background-color: #1c202b;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+  .layer-info {
+    flex: 1;
+    min-width: 0;
+  }
+  .layer-name {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .layer-meta {
+    font-size: 10px;
+    color: var(--muted);
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+  .badge {
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 9px;
+    font-weight: 700;
+  }
+  .badge.normal { background: #2c354b; color: #b8c6e6; }
+  .badge.multiply { background: #4a2d5e; color: #e2b8ff; }
+  .badge.add { background: #5a4319; color: #ffe08a; }
+  .badge.screen { background: #1e4b52; color: #9cf2ff; }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; display: inline-block;
+  }
+  .dot.ok { background: var(--green); }
+  .dot.empty { background: #4b556b; }
+
+  .center-panel {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: #0d0f15;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    padding: 8px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    align-items: center;
+  }
+  .tab {
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: pointer;
+    color: var(--muted);
+  }
+  .tab.active {
+    background: var(--panel2);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .canvas-area {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+    padding: 16px;
+    gap: 16px;
+  }
+  .preview-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    max-height: 100%;
+  }
+  .preview-label {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .checker-img {
+    max-height: calc(100vh - 155px);
+    max-width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background-image: linear-gradient(45deg, #252a38 25%, transparent 25%),
+      linear-gradient(-45deg, #252a38 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #252a38 75%),
+      linear-gradient(-45deg, transparent 75%, #252a38 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    background-color: #181c26;
+    object-fit: contain;
+  }
+
+  .right-panel {
+    width: 340px;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: 12px;
+    gap: 10px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .field label {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  textarea { resize: vertical; min-height: 68px; line-height: 1.4; }
+  .status-bar {
+    height: 28px;
+    background: #141720;
+    border-top: 1px solid var(--border);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .progress-wrap {
+    height: 5px;
+    background: #222736;
+    border-radius: 4px;
+    overflow: hidden;
+    margin-top: 6px;
+    display: none;
+  }
+  .progress-bar {
+    height: 100%;
+    background: var(--accent);
+    width: 0%;
+    transition: width 0.2s;
+  }
+  .crops-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .loading-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(11, 13, 20, 0.72);
+    backdrop-filter: blur(3px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 9999;
+  }
+  .loading-card {
+    background: var(--panel);
+    border: 1px solid var(--accent);
+    border-radius: 12px;
+    padding: 22px 28px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+    min-width: 280px;
+  }
+  .spinner {
+    width: 34px;
+    height: 34px;
+    border: 3px solid rgba(124, 108, 255, 0.25);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Live2D パーツ分け &amp; PSDスタジオ</h1>
+    <input id="apiKey" type="password" placeholder="Gemini APIキー (AI Studioで発行)" style="width:220px;" />
+    <input id="imageModel" list="imageModelList" type="text" value="gemini-nano-banana-3" title="画像生成モデルID" style="width:190px;" />
+    <datalist id="imageModelList">
+      <option value="gemini-nano-banana-3">Nano Banana 3 (最新・推奨)</option>
+      <option value="gemini-nano-banana-2.1">Nano Banana 2.1</option>
+      <option value="gemini-3.1-flash-image">Nano Banana 2</option>
+      <option value="gemini-3-pro-image">Nano Banana Pro</option>
+      <option value="gemini-2.5-flash-image">初代 Nano Banana (レガシー)</option>
+    </datalist>
+    <input id="plannerModel" list="plannerModelList" type="text" value="gemini-4-neon" title="解析用モデルID" style="width:140px;" />
+    <datalist id="plannerModelList">
+      <option value="gemini-4-neon">Gemini 4 Neon (最新・推奨)</option>
+      <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+      <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+    </datalist>
+    <select id="resolution" onchange="saveResolution()" title="API生成・PSD出力解像度">
+      <option value="orig">解像度: 元サイズ</option>
+      <option value="2K">解像度: 2K (長辺2048px)</option>
+      <option value="4K">解像度: 4K (長辺4096px)</option>
+      <option value="8K">解像度: 8K (長辺8192px)</option>
+    </select>
+    <label style="font-size:11px;display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer;" title="小さいパーツ(顔・目・影等)を自動で1K生成にしてAPIコストと時間を節約（画質劣化なし）">
+      <input id="smartRes" type="checkbox" checked onchange="saveResolution()" />
+      節約(自動最適化)
+    </label>
+    <div class="spacer"></div>
+    <button id="btnRefreshComp" onclick="refreshComposite()">合成更新</button>
+    <button id="btnExportPsd" class="success" onclick="exportPsd()">PSD書き出し (.psd)</button>
+  </header>
+
+  <div class="workspace">
+    <!-- Left Panel -->
+    <div class="left-panel">
+      <div class="section">
+        <div class="section-title">
+          <span>1. 立ち絵イラスト読込</span>
+          <select id="chromaKey" onchange="saveChromaKey()" style="padding:2px 6px;font-size:11px;">
+            <option value="#00FF00">緑背景 (#00FF00)</option>
+            <option value="#FF00FF">マゼンタ (#FF00FF)</option>
+          </select>
+        </div>
+        <div id="sourceDrop" class="dropzone" onclick="document.getElementById('sourceFile').click()">
+          ここにイラスト(PNG/JPG)をドロップ<br/>またはクリックして選択
+        </div>
+        <input id="sourceFile" type="file" accept="image/*" style="display:none" onchange="handleSourceFile(this.files[0])" />
+        <div class="btn-row">
+          <button id="btnApose" class="primary sm" onclick="convertApose()">Aポーズに変換 (Live2D用)</button>
+          <button id="btnRestoreOrig" class="sm" onclick="restoreOrigSource()" style="display:none;">元ポーズに戻す</button>
+        </div>
+        <div class="btn-row">
+          <button class="sm" onclick="copyAposePrompt()">Aポーズ用プロンプトをコピー</button>
+          <button id="btnImportWs" class="sm" onclick="importWorkspace()" style="display:none;">既存18パーツを読込</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>2. パーツ構成 &amp; 生成</span></div>
+        <div class="btn-row">
+          <button class="primary sm" onclick="runAiPlan()">AI自動設計 (40~70層)</button>
+          <button class="sm" onclick="loadPreset()">汎用43層プリセット</button>
+        </div>
+        <div class="btn-row">
+          <button id="btnBatch" class="primary sm" onclick="batchGenerate()">未生成を一括生成</button>
+          <button id="btnStop" class="danger sm" onclick="stopBatch()" disabled>停止</button>
+        </div>
+        <div id="progressWrap" class="progress-wrap"><div id="progressBar" class="progress-bar"></div></div>
+      </div>
+
+      <div class="section" style="padding-bottom:6px;border-bottom:none;">
+        <div class="section-title" style="margin-bottom:0;">
+          <span>レイヤー一覧 (手前 → 奥) <span id="layerCount">0</span></span>
+          <button class="sm" onclick="addLayer()">+ 追加</button>
+        </div>
+      </div>
+      <div id="layerList" class="layer-list"></div>
+    </div>
+
+    <!-- Center Preview -->
+    <div class="center-panel">
+      <div class="tabs">
+        <div class="tab active" data-tab="compare" onclick="setTab('compare')">元画像 vs 合成プレビュー</div>
+        <div class="tab" data-tab="composite" onclick="setTab('composite')">合成プレビュー単体</div>
+        <div class="tab" data-tab="single" onclick="setTab('single')">選択レイヤー単体</div>
+        <div class="tab" data-tab="crops" onclick="setTab('crops')">1:1 拡大クロップ確認</div>
+        <div class="spacer"></div>
+        <label id="singleZoomWrap" style="display:none;font-size:11px;align-items:center;gap:6px;cursor:pointer;">
+          <input id="chkPartAutoZoom" type="checkbox" checked onchange="renderCanvas()" />
+          パーツ部分を自動拡大
+        </label>
+        <label style="font-size:11px;display:flex;align-items:center;gap:4px;color:var(--muted);">
+          表示倍率:
+          <input id="viewZoom" type="range" min="50" max="300" value="100" style="width:80px;" oninput="applyViewZoom()" />
+          <span id="viewZoomVal" style="min-width:34px;">100%</span>
+        </label>
+      </div>
+      <div id="canvasArea" class="canvas-area">
+        <div style="color:var(--muted);text-align:center;">
+          左パネルからイラストをドロップするか、「既存18パーツを読込」を押してください。
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Inspector -->
+    <div class="right-panel" id="inspector">
+      <div class="section-title"><span>レイヤー詳細・編集</span></div>
+      <div id="inspectorEmpty" style="color:var(--muted);font-size:12px;">
+        左のリストからレイヤーを選択してください。
+      </div>
+      <div id="inspectorBody" style="display:none;flex-direction:column;gap:10px;">
+        <div class="field">
+          <label>レイヤー名（PSD出力名）</label>
+          <input id="edName" type="text" onchange="commitLayerEdit()" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="field">
+            <label>ブレンドモード</label>
+            <select id="edBlend" onchange="commitLayerEdit()">
+              <option value="normal">通常 (Normal)</option>
+              <option value="multiply">乗算 (Multiply / 影)</option>
+              <option value="add">加算 (Add / 光)</option>
+              <option value="screen">スクリーン (Screen)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>入力クロップ</label>
+            <select id="edCrop" onchange="commitLayerEdit()">
+              <option value="full_body">全身 (full_body)</option>
+              <option value="head_crop">頭部 1:1 (head_crop)</option>
+              <option value="face_zoom">顔拡大 1:1 (face_zoom)</option>
+              <option value="upper_crop">上半身 1:1 (upper_crop)</option>
+              <option value="lower_crop">下半身 1:1 (lower_crop)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>不透明度: <span id="edOpVal">255</span></label>
+          <input id="edOpacity" type="range" min="0" max="255" value="255" oninput="document.getElementById('edOpVal').textContent=this.value" onchange="commitLayerEdit()" />
+        </div>
+        <div class="field">
+          <label>PART_TASK (英語プロンプト)</label>
+          <textarea id="edTask" onchange="commitLayerEdit()"></textarea>
+        </div>
+        <div class="field">
+          <label>INPAINT_INSTRUCTION (補完・回り込み指示)</label>
+          <textarea id="edInpaint" onchange="commitLayerEdit()"></textarea>
+        </div>
+
+        <div class="btn-row">
+          <button id="btnGenOne" class="primary" onclick="generateSelectedPart()">このパーツをAPI生成</button>
+          <button class="danger sm" onclick="clearSelectedPartImage()" style="flex:0 0 auto;">画像クリア</button>
+        </div>
+        <div class="btn-row">
+          <button onclick="copyPrompt()">プロンプトをコピー</button>
+        </div>
+
+        <div class="section-title" style="margin-top:6px;">
+          <span>このパーツをさらに分割 (子パーツ化)</span>
+        </div>
+        <div class="field">
+          <label>分割したいパーツ名（カンマ区切り / 空欄ならAI自動提案）</label>
+          <input id="splitNames" type="text" placeholder="例: 肩リボン, 袖本体（空欄でAIにおまかせ）" />
+        </div>
+        <div class="btn-row">
+          <button class="primary sm" onclick="splitSelectedPart(true)">分割して自動生成</button>
+          <button class="sm" onclick="splitSelectedPart(false)">レイヤーだけ作成</button>
+        </div>
+
+        <div class="section-title" style="margin-top:6px;">
+          <span>位置・サイズ微調整 (PSDにも反映)</span>
+          <button class="sm" onclick="resetTransform()">リセット</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+          <div class="field">
+            <label>X ズレ(px)</label>
+            <input id="edOffX" type="number" value="0" step="5" onchange="commitLayerEdit()" />
+          </div>
+          <div class="field">
+            <label>Y ズレ(px)</label>
+            <input id="edOffY" type="number" value="0" step="5" onchange="commitLayerEdit()" />
+          </div>
+          <div class="field">
+            <label>拡大率(%)</label>
+            <input id="edScale" type="number" value="100" step="2" min="20" max="300" onchange="commitLayerEdit()" />
+          </div>
+        </div>
+
+        <div class="section-title" style="margin-top:6px;"><span>手動画像の読み込み (AI Studio手動出力 / PNG)</span></div>
+        <label style="font-size:11px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input id="chkAutoKey" type="checkbox" checked />
+          緑/白/黒背景を自動で透過変換する
+        </label>
+        <div id="partDrop" class="dropzone" onclick="document.getElementById('partFile').click()">
+          ここにパーツ画像をドロップ / 選択
+        </div>
+        <input id="partFile" type="file" accept="image/*" style="display:none" onchange="handlePartFile(this.files[0])" />
+      </div>
+    </div>
+  </div>
+
+  <div class="status-bar">
+    <span id="statusText">待機中</span>
+    <span id="canvasDim">-</span>
+  </div>
+
+  <div id="loadingOverlay" class="loading-overlay">
+    <div class="loading-card">
+      <div class="spinner"></div>
+      <div id="loadingMsg" style="font-size:13px;font-weight:600;text-align:center;">処理中...</div>
+      <div id="loadingTimer" style="font-size:11px;color:var(--muted);">0秒経過</div>
+    </div>
+  </div>
+
+<script>
+let state = { source_exists: false, width: 0, height: 0, chroma_key_hex: "#00FF00", layers: [] };
+let selectedId = null;
+let currentTab = "compare";
+let batchRunning = false;
+let imgVer = Date.now();
+const partVers = {};
+function getPartVer(id) { return partVers[id] || 1; }
+
+// Restore API key & model preferences
+const savedKey = localStorage.getItem("l2d_api_key");
+if (savedKey) document.getElementById("apiKey").value = savedKey;
+document.getElementById("apiKey").addEventListener("input", e => localStorage.setItem("l2d_api_key", e.target.value));
+
+let loadingInterval = null;
+function showLoading(msg) {
+  document.getElementById("loadingMsg").textContent = msg;
+  document.getElementById("loadingTimer").textContent = "0秒経過";
+  document.getElementById("loadingOverlay").style.display = "flex";
+  const start = Date.now();
+  clearInterval(loadingInterval);
+  loadingInterval = setInterval(() => {
+    const sec = Math.floor((Date.now() - start) / 1000);
+    document.getElementById("loadingTimer").textContent = `${sec}秒経過`;
+  }, 500);
+}
+function hideLoading() {
+  clearInterval(loadingInterval);
+  document.getElementById("loadingOverlay").style.display = "none";
+}
+
+function setStatus(msg) {
+  document.getElementById("statusText").textContent = msg;
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, opts);
+  if (!res.ok) {
+    let err = `HTTP ${res.status}`;
+    try { const j = await res.json(); if (j.error) err = j.error; } catch {}
+    throw new Error(err);
+  }
+  return res.json();
+}
+
+async function fetchState() {
+  state = await api("/api/state");
+  document.getElementById("chromaKey").value = state.chroma_key_hex || "#00FF00";
+  document.getElementById("resolution").value = state.resolution || "orig";
+  document.getElementById("smartRes").checked = state.smart_res !== false;
+  document.getElementById("btnImportWs").style.display = state.has_workspace_parts ? "inline-block" : "none";
+  document.getElementById("btnRestoreOrig").style.display = (state.is_apose && state.has_orig_backup) ? "inline-block" : "none";
+  document.getElementById("btnApose").textContent = state.is_apose ? "Aポーズを再生成" : "Aポーズに変換 (Live2D用)";
+  updateDimLabel();
+  if (!selectedId && state.layers.length > 0) selectedId = state.layers[0].id;
+  renderLayerList();
+  renderInspector();
+  renderCanvas();
+}
+
+function updateDimLabel() {
+  if (!state.source_exists) {
+    document.getElementById("canvasDim").textContent = "イラスト未読込";
+    return;
+  }
+  const res = document.getElementById("resolution").value;
+  const map = { "2K": 2048, "4K": 4096, "8K": 8192 };
+  let ow = state.width, oh = state.height;
+  if (map[res]) {
+    const s = map[res] / Math.max(ow, oh);
+    ow = Math.round(ow * s);
+    oh = Math.round(oh * s);
+  }
+  const warn = res === "8K" ? " ※8Kはレイヤー数が多いとPSD 2GB上限に注意" : "";
+  document.getElementById("canvasDim").textContent =
+    `元: ${state.width}×${state.height} → 出力: ${ow}×${oh} px (${res === "orig" ? "元サイズ" : res})${warn}` +
+    (state.genai_installed ? " | google-genai OK" : " | google-genai 未導入");
+}
+
+async function saveResolution() {
+  state.resolution = document.getElementById("resolution").value;
+  state.smart_res = document.getElementById("smartRes").checked;
+  updateDimLabel();
+  await api("/api/update_state", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ resolution: state.resolution, smart_res: state.smart_res }),
+  });
+  setStatus(`解像度を ${state.resolution === "orig" ? "元サイズ" : state.resolution} (${state.smart_res ? "スマート節約ON" : "全パーツ統一"}) に変更しました`);
+}
+
+function renderLayerList() {
+  const el = document.getElementById("layerList");
+  document.getElementById("layerCount").textContent = `(${state.layers.length})`;
+  el.innerHTML = "";
+  const blendJp = { normal: "通常", multiply: "乗算", add: "加算", screen: "ｽｸﾘｰﾝ" };
+  state.layers.forEach((l, idx) => {
+    const div = document.createElement("div");
+    div.className = "layer-item" + (l.id === selectedId ? " active" : "");
+    div.onclick = () => { selectedId = l.id; renderLayerList(); renderInspector(); if (currentTab === "single") renderCanvas(); };
+
+    const thumbSrc = l.has_image ? `/api/image?kind=thumb&id=${encodeURIComponent(l.id)}&v=${getPartVer(l.id)}` : "";
+    div.innerHTML = `
+      <input type="checkbox" ${l.visible !== false ? "checked" : ""} onclick="event.stopPropagation(); toggleVis('${l.id}', this.checked)" title="表示/非表示" />
+      ${thumbSrc ? `<img class="thumb" src="${thumbSrc}" />` : `<div class="thumb"></div>`}
+      <div class="layer-info">
+        <div class="layer-name">${escapeHtml(l.name_jp)}</div>
+        <div class="layer-meta">
+          <span class="dot ${l.has_image ? "ok" : "empty"}"></span>
+          <span class="badge ${l.blend_mode || "normal"}">${blendJp[l.blend_mode || "normal"]}</span>
+          <span>${l.crop_source || "full_body"}</span>
+        </div>
+      </div>
+      <button class="sm" onclick="event.stopPropagation(); regeneratePartById('${l.id}')" title="このパーツを再生成">↻</button>
+      <button class="sm" onclick="event.stopPropagation(); moveLayer(${idx}, -1)" title="手前へ">▲</button>
+      <button class="sm" onclick="event.stopPropagation(); moveLayer(${idx}, 1)" title="奥へ">▼</button>
+      <button class="sm" onclick="event.stopPropagation(); deleteLayer(${idx})" title="削除">×</button>
+    `;
+    el.appendChild(div);
+  });
+}
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+
+function renderInspector() {
+  const l = state.layers.find(x => x.id === selectedId);
+  if (!l) {
+    document.getElementById("inspectorEmpty").style.display = "block";
+    document.getElementById("inspectorBody").style.display = "none";
+    return;
+  }
+  document.getElementById("inspectorEmpty").style.display = "none";
+  document.getElementById("inspectorBody").style.display = "flex";
+  document.getElementById("edName").value = l.name_jp || "";
+  document.getElementById("edBlend").value = l.blend_mode || "normal";
+  document.getElementById("edCrop").value = l.crop_source || "full_body";
+  document.getElementById("edOpacity").value = l.opacity ?? 255;
+  document.getElementById("edOpVal").textContent = l.opacity ?? 255;
+  document.getElementById("edTask").value = l.part_task || "";
+  document.getElementById("edInpaint").value = l.inpaint_instruction || "";
+  document.getElementById("edOffX").value = l.offset_x || 0;
+  document.getElementById("edOffY").value = l.offset_y || 0;
+  document.getElementById("edScale").value = Math.round((l.scale ?? 1.0) * 100);
+  document.getElementById("btnGenOne").textContent = l.has_image ? "↻ このパーツを再生成" : "このパーツをAPI生成";
+}
+
+async function persistLayers(andComposite = false) {
+  await api("/api/update_state", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ layers: state.layers, chroma_key_hex: state.chroma_key_hex }),
+  });
+  if (andComposite) await refreshComposite();
+}
+
+async function commitLayerEdit() {
+  const l = state.layers.find(x => x.id === selectedId);
+  if (!l) return;
+  l.name_jp = document.getElementById("edName").value;
+  l.blend_mode = document.getElementById("edBlend").value;
+  l.crop_source = document.getElementById("edCrop").value;
+  l.opacity = parseInt(document.getElementById("edOpacity").value, 10);
+  l.part_task = document.getElementById("edTask").value;
+  l.inpaint_instruction = document.getElementById("edInpaint").value;
+  l.offset_x = parseFloat(document.getElementById("edOffX").value) || 0;
+  l.offset_y = parseFloat(document.getElementById("edOffY").value) || 0;
+  l.scale = (parseFloat(document.getElementById("edScale").value) || 100) / 100.0;
+  renderLayerList();
+  await persistLayers(true);
+}
+
+async function resetTransform() {
+  const l = state.layers.find(x => x.id === selectedId);
+  if (!l) return;
+  l.offset_x = 0; l.offset_y = 0; l.scale = 1.0;
+  renderInspector();
+  await persistLayers(true);
+}
+
+async function regeneratePartById(id) {
+  selectedId = id;
+  renderLayerList();
+  renderInspector();
+  await generateSelectedPart();
+}
+
+async function splitSelectedPart(autoGenerate) {
+  if (!selectedId) return;
+  const parent = state.layers.find(x => x.id === selectedId);
+  if (!parent || !parent.has_image) {
+    alert("先にこのパーツの画像を生成してから分割してください。");
+    return;
+  }
+  const rawNames = document.getElementById("splitNames").value.trim();
+  const manual_names = rawNames ? rawNames.split(/[,、\n]+/).map(s => s.trim()).filter(Boolean) : [];
+  showLoading(`「${parent.name_jp}」の分割レイヤーを設計中...`);
+  try {
+    const res = await api("/api/split_part", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: selectedId,
+        api_key: document.getElementById("apiKey").value.trim(),
+        planner_model: document.getElementById("plannerModel").value.trim(),
+        manual_names,
+      }),
+    });
+    document.getElementById("splitNames").value = "";
+    const createdIds = res.created_ids || [];
+    await fetchState();
+    if (createdIds.length > 0) selectedId = createdIds[0];
+
+    if (autoGenerate && createdIds.length > 0) {
+      for (let i = 0; i < createdIds.length; i++) {
+        const cid = createdIds[i];
+        const cl = state.layers.find(x => x.id === cid);
+        showLoading(`分割パーツ生成中 (${i + 1}/${createdIds.length}): ${cl ? cl.name_jp : cid}`);
+        await api("/api/generate_part", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: cid,
+            api_key: document.getElementById("apiKey").value.trim(),
+            image_model: document.getElementById("imageModel").value.trim(),
+            resolution: document.getElementById("resolution").value,
+            smart_res: document.getElementById("smartRes").checked,
+          }),
+        });
+        partVers[cid] = Date.now();
+        await fetchState();
+      }
+      await refreshComposite();
+      setStatus(`「${parent.name_jp}」を ${createdIds.length} パーツに分割・生成しました！（元レイヤーは非表示で保護済み）`);
+    } else {
+      await refreshComposite();
+      setStatus(`「${parent.name_jp}」の分割レイヤーを ${createdIds.length} 個作成しました。`);
+    }
+  } catch (e) {
+    alert("パーツ分割エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+  } finally {
+    hideLoading();
+  }
+}
+
+async function clearSelectedPartImage() {
+  if (!selectedId) return;
+  await api("/api/clear_part_image", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: selectedId }),
+  });
+  imgVer = Date.now();
+  await fetchState();
+  await refreshComposite();
+  setStatus("選択レイヤーの画像をクリアしました。");
+}
+
+async function toggleVis(id, vis) {
+  const l = state.layers.find(x => x.id === id);
+  if (!l) return;
+  l.visible = vis;
+  await persistLayers(true);
+}
+
+async function moveLayer(idx, dir) {
+  const ni = idx + dir;
+  if (ni < 0 || ni >= state.layers.length) return;
+  const tmp = state.layers[idx];
+  state.layers[idx] = state.layers[ni];
+  state.layers[ni] = tmp;
+  renderLayerList();
+  await persistLayers(true);
+}
+
+async function deleteLayer(idx) {
+  const removed = state.layers.splice(idx, 1)[0];
+  if (removed && removed.id === selectedId) selectedId = state.layers[0]?.id || null;
+  renderLayerList();
+  renderInspector();
+  await persistLayers(true);
+}
+
+async function addLayer() {
+  const id = "custom_" + Date.now();
+  state.layers.unshift({
+    id,
+    name_jp: "新規パーツ",
+    crop_source: "full_body",
+    blend_mode: "normal",
+    part_task: "Isolate ONLY ...",
+    inpaint_instruction: "Naturally inpaint occluded areas.",
+    visible: true,
+    opacity: 255,
+    has_image: false,
+  });
+  selectedId = id;
+  renderLayerList();
+  renderInspector();
+  await persistLayers(false);
+}
+
+async function saveChromaKey() {
+  state.chroma_key_hex = document.getElementById("chromaKey").value;
+  await persistLayers(false);
+  imgVer = Date.now();
+  renderCanvas();
+}
+
+function setTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === tab));
+  document.getElementById("singleZoomWrap").style.display = (tab === "single") ? "flex" : "none";
+  renderCanvas();
+}
+
+function applyViewZoom() {
+  const z = parseInt(document.getElementById("viewZoom").value, 10) || 100;
+  document.getElementById("viewZoomVal").textContent = z + "%";
+  document.querySelectorAll("#canvasArea .checker-img").forEach(img => {
+    if (z === 100) {
+      img.style.height = "";
+      img.style.maxHeight = "calc(100vh - 155px)";
+      img.style.maxWidth = "100%";
+    } else {
+      img.style.maxHeight = "none";
+      img.style.maxWidth = "none";
+      img.style.height = `calc((100vh - 155px) * ${z / 100})`;
+    }
+  });
+}
+
+function renderCanvas() {
+  const area = document.getElementById("canvasArea");
+  if (!state.source_exists) {
+    area.innerHTML = `<div style="color:var(--muted);text-align:center;">左パネルからイラストをドロップするか、「既存18パーツを読込」を押してください。</div>`;
+    return;
+  }
+  if (currentTab === "compare") {
+    area.innerHTML = `
+      <div class="preview-box">
+        <div class="preview-label">元イラスト</div>
+        <img class="checker-img" src="/api/image?kind=source&v=${imgVer}" />
+      </div>
+      <div class="preview-box">
+        <div class="preview-label">全レイヤー再合成プレビュー（乗算・加算反映）</div>
+        <img class="checker-img" src="/api/image?kind=composite&v=${imgVer}" onerror="this.style.opacity=0.2" />
+      </div>
+    `;
+  } else if (currentTab === "composite") {
+    area.innerHTML = `
+      <div class="preview-box">
+        <div class="preview-label">全レイヤー再合成プレビュー</div>
+        <img class="checker-img" src="/api/image?kind=composite&v=${imgVer}" />
+      </div>
+    `;
+  } else if (currentTab === "single") {
+    const l = state.layers.find(x => x.id === selectedId);
+    if (!l || !l.has_image) {
+      area.innerHTML = `<div style="color:var(--muted);">選択中のレイヤーはまだ画像が生成されていません。</div>`;
+    } else {
+      const autoZoom = document.getElementById("chkPartAutoZoom").checked;
+      const kind = autoZoom ? "part_zoom" : "part";
+      const pv = getPartVer(l.id);
+      area.innerHTML = `
+        <div class="preview-box">
+          <div class="preview-label">${escapeHtml(l.name_jp)} ${autoZoom ? "（パーツ自動拡大表示）" : "（全体キャンバス位置表示）"}</div>
+          <img class="checker-img" style="min-height:240px;" src="/api/image?kind=${kind}&id=${encodeURIComponent(l.id)}&v=${pv}" />
+        </div>
+      `;
+    }
+  } else if (currentTab === "crops") {
+    area.innerHTML = `
+      <div class="crops-grid">
+        ${["face_zoom","head_crop","upper_crop","lower_crop"].map(k => `
+          <div class="preview-box">
+            <div class="preview-label">${k} (1:1)</div>
+            <img class="checker-img" style="max-height:36vh;" src="/api/image?kind=crop&id=${k}&v=${imgVer}" />
+          </div>
+        `).join("")}
+      </div>
+    `;
+  }
+  applyViewZoom();
+}
+
+function readAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = reject;
+    fr.readAsDataURL(file);
+  });
+}
+
+async function handleSourceFile(file) {
+  if (!file) return;
+  try {
+    setStatus("イラストを読み込み中...");
+    const data_url = await readAsDataURL(file);
+    await api("/api/upload_source", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data_url, chroma_key_hex: document.getElementById("chromaKey").value }),
+    });
+    imgVer = Date.now();
+    await fetchState();
+    await refreshComposite();
+    setStatus("イラストを読み込みました。");
+  } catch (e) {
+    alert("読込エラー: " + e.message);
+    setStatus("エラー: " + e.message);
+  }
+}
+
+async function handlePartFile(file) {
+  if (!file || !selectedId) return;
+  try {
+    setStatus("パーツ画像を反映中...");
+    const data_url = await readAsDataURL(file);
+    await api("/api/upload_part_image", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: selectedId,
+        data_url,
+        auto_key: document.getElementById("chkAutoKey").checked,
+      }),
+    });
+    partVers[selectedId] = Date.now();
+    imgVer = Date.now();
+    await fetchState();
+    await refreshComposite();
+    setStatus("パーツ画像を反映しました。");
+  } catch (e) {
+    alert("反映エラー: " + e.message);
+    setStatus("エラー: " + e.message);
+  }
+}
+
+async function convertApose() {
+  if (!state.source_exists) {
+    alert("先にイラストを読み込んでください。");
+    return;
+  }
+  showLoading("Aポーズへ変換中... (Nano Banana 3)");
+  try {
+    setStatus("元絵の画風・表情を維持したまま Aポーズ (Live2D用立ち絵) に変換中...");
+    await api("/api/convert_apose", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_key: document.getElementById("apiKey").value.trim(),
+        image_model: document.getElementById("imageModel").value.trim(),
+        resolution: document.getElementById("resolution").value,
+        smart_res: document.getElementById("smartRes").checked,
+      }),
+    });
+    imgVer = Date.now();
+    await fetchState();
+    await refreshComposite();
+    setStatus("Aポーズへの変換が完了しました！（元ポーズはバックアップ済みなのでいつでも戻せます）");
+  } catch (e) {
+    alert("Aポーズ変換エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+  } finally {
+    hideLoading();
+  }
+}
+
+async function restoreOrigSource() {
+  try {
+    await api("/api/restore_orig_source", { method: "POST", body: "{}" });
+    imgVer = Date.now();
+    await fetchState();
+    await refreshComposite();
+    setStatus("元のポーズに戻しました。");
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+function copyAposePrompt() {
+  const bg = state.chroma_key_hex || "#00FF00";
+  const text = `Redraw the character from the reference illustration in a clean, neutral front-facing Live2D rigging A-pose (standing reference sheet pose) on a flat solid pure ${bg} chroma-key background.\n\nSTRICT PRESERVATION RULES:\n1. EXACT ART STYLE & IDENTITY: Preserve the EXACT anime art style, lineart weight, brush texture, color palette, shading, and rendering quality of the reference image.\n2. EXACT FACE & EXPRESSION: Keep the character's EXACT face, eye shape/color, eyelashes, eyebrows, blush, and facial expression unchanged.\n3. EXACT DESIGN & DETAILS: Keep the EXACT hairstyle, hair colors, hat, ribbons, ornaments, embroidery, patterns, buttons, lace, ruffles, tights pattern, shoes/boots, and wings/accessories with 100% fidelity. Do NOT redesign or simplify any outfit details.\n4. CLEAN LIVE2D A-POSE:\n   - Stand facing directly forward (front view, symmetrical upright posture).\n   - Lower BOTH arms naturally and angle them gently outward at about 25-35 degrees away from the torso/skirt in a relaxed A-pose, with relaxed open palms/fingers, so that NEITHER arm nor hand overlaps the collar, cape, torso, waist ribbon, or skirt.\n   - Stand both legs naturally straight and slightly apart (not crossed, not twisted), feet planted cleanly facing forward.\n   - Full body centered from head to toe with comfortable margin inside the canvas.\n5. CLEAN CHROMA KEY: Place the character on a 100% flat solid pure ${bg} background with NO shadows, NO floor, NO gradients, and NO extra objects.`;
+  navigator.clipboard.writeText(text);
+  setStatus("Aポーズ変換用プロンプトをコピーしました（AI Studioにそのまま貼り付け可能）");
+}
+
+async function importWorkspace() {
+  try {
+    setStatus("既存パーツ(18枚)を読み込み中...");
+    await api("/api/import_workspace", { method: "POST", body: "{}" });
+    imgVer = Date.now();
+    await fetchState();
+    await refreshComposite();
+    setStatus("既存18パーツを読み込みました。右上の「PSD書き出し」でそのまま出力できます！");
+  } catch (e) {
+    alert(e.message);
+    setStatus("エラー: " + e.message);
+  }
+}
+
+async function loadPreset() {
+  try {
+    setStatus("汎用43層プリセットを読み込み中...");
+    await api("/api/load_preset", { method: "POST", body: "{}" });
+    await fetchState();
+    setStatus("汎用高稼働43層プリセットを読み込みました。");
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function runAiPlan() {
+  showLoading("AI自動設計中... (Gemini 4 Neon がパーツ構成を解析しています)");
+  try {
+    setStatus("Geminiでイラストを解析し、高稼働Live2Dパーツ構成を設計中...");
+    const res = await api("/api/ai_plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_key: document.getElementById("apiKey").value.trim(),
+        planner_model: document.getElementById("plannerModel").value.trim(),
+      }),
+    });
+    imgVer = Date.now();
+    await fetchState();
+    setStatus(`AI自動設計完了: ${res.count} レイヤーを生成しました！`);
+  } catch (e) {
+    alert("AI自動設計エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+  } finally {
+    hideLoading();
+  }
+}
+
+async function generateSelectedPart() {
+  if (!selectedId) return;
+  const l = state.layers.find(x => x.id === selectedId);
+  showLoading(`パーツ生成中: ${l.name_jp}`);
+  try {
+    setStatus(`生成中: ${l.name_jp} ...`);
+    await api("/api/generate_part", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: selectedId,
+        api_key: document.getElementById("apiKey").value.trim(),
+        image_model: document.getElementById("imageModel").value.trim(),
+        resolution: document.getElementById("resolution").value,
+        smart_res: document.getElementById("smartRes").checked,
+      }),
+    });
+    partVers[selectedId] = Date.now();
+    imgVer = Date.now();
+    await fetchState();
+    await refreshComposite();
+    setStatus(`生成完了: ${l.name_jp}`);
+  } catch (e) {
+    alert("生成エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+  } finally {
+    hideLoading();
+  }
+}
+
+async function batchGenerate() {
+  const targets = state.layers.filter(l => !l.has_image);
+  if (targets.length === 0) {
+    alert("未生成のパーツはありません。");
+    return;
+  }
+  batchRunning = true;
+  document.getElementById("btnBatch").disabled = true;
+  document.getElementById("btnStop").disabled = false;
+  const wrap = document.getElementById("progressWrap");
+  const bar = document.getElementById("progressBar");
+  wrap.style.display = "block";
+
+  let done = 0;
+  for (const l of targets) {
+    if (!batchRunning) break;
+    selectedId = l.id;
+    renderLayerList();
+    renderInspector();
+    setStatus(`一括生成中 (${done + 1}/${targets.length}): ${l.name_jp} ...`);
+    try {
+      await api("/api/generate_part", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: l.id,
+          api_key: document.getElementById("apiKey").value.trim(),
+          image_model: document.getElementById("imageModel").value.trim(),
+          resolution: document.getElementById("resolution").value,
+        smart_res: document.getElementById("smartRes").checked,
+        }),
+      });
+      done++;
+      bar.style.width = `${Math.round((done / targets.length) * 100)}%`;
+      partVers[l.id] = Date.now();
+      imgVer = Date.now();
+      await fetchState();
+      await refreshComposite();
+    } catch (e) {
+      alert(`「${l.name_jp}」でエラーが発生したため停止しました:\n${e.message}`);
+      break;
+    }
+  }
+  batchRunning = false;
+  document.getElementById("btnBatch").disabled = false;
+  document.getElementById("btnStop").disabled = true;
+  setStatus(`一括生成終了 (${done}/${targets.length} 完了)`);
+}
+
+function stopBatch() {
+  batchRunning = false;
+  setStatus("停止リクエストを受け付けました（現在のパーツ完了後に停止します）");
+}
+
+function copyPrompt() {
+  const l = state.layers.find(x => x.id === selectedId);
+  if (!l) return;
+  const bg = state.chroma_key_hex || "#00FF00";
+  let text = "";
+  if (l.blend_mode === "multiply") {
+    text = `Edit the reference character illustration to generate a standalone Multiply-blend cast shadow layer for Live2D rigging.\nShadow Target: ${l.part_task}\n\nSTRICT RULES:\n1. EXACT POSITION LOCK: Keep the EXACT same framing, canvas position, and scale as the reference image.\n2. PURE WHITE BACKGROUND: Output ONLY the soft anime-style cast shadow on a 100% pure flat solid white (#FFFFFF) background.\n3. SHADOW ONLY: Remove all lineart, base colors, highlights, and chroma-key background.`;
+  } else if (l.blend_mode === "add" || l.blend_mode === "screen") {
+    text = `Edit the reference character illustration to generate a standalone Add/Screen-blend highlight layer for Live2D rigging.\nHighlight Target: ${l.part_task}\n\nSTRICT RULES:\n1. EXACT POSITION LOCK: Keep the EXACT same framing, canvas position, and scale.\n2. PURE BLACK BACKGROUND: Output ONLY the bright specular highlights on a 100% pure flat solid black (#000000) background.`;
+  } else {
+    text = `Edit the reference character illustration for professional high-articulation Live2D rigging parts separation.\nTarget Part: ${l.part_task}\n\nSTRICT RULES:\n1. EXACT POSITION LOCK: Keep the EXACT same framing, canvas position, pixel alignment, scale, proportions, art style, lineart, colors, and shading as the reference image. Do NOT recenter, zoom, or resize.\n2. CLEAN CHROMA KEY: Completely erase ALL other parts and replace with flat solid pure ${bg} background.\n3. OCCLUSION & WRAP-AROUND: ${l.inpaint_instruction || ""}`;
+  }
+  navigator.clipboard.writeText(text);
+  setStatus(`「${l.name_jp}」のプロンプトをコピーしました（AI Studioにそのまま貼り付け可能）`);
+}
+
+async function refreshComposite() {
+  if (!state.source_exists) return;
+  await api("/api/composite", { method: "POST", body: "{}" });
+  imgVer = Date.now();
+  renderCanvas();
+}
+
+async function exportPsd() {
+  try {
+    const resVal = document.getElementById("resolution").value;
+    setStatus(`PSDファイル (${resVal === "orig" ? "元サイズ" : resVal}) を書き出し中...`);
+    const res = await fetch("/api/export_psd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resolution: resVal }),
+    });
+    if (!res.ok) {
+      const j = await res.json();
+      throw new Error(j.error || "PSD書き出し失敗");
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const suffix = resVal === "orig" ? "" : `_${resVal}`;
+    a.download = `live2d_parts${suffix}.psd`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatus(`live2d_parts${suffix}.psd を書き出しました！`);
+  } catch (e) {
+    alert("PSD書き出しエラー: " + e.message);
+    setStatus("エラー: " + e.message);
+  }
+}
+
+// Drag & Drop hooks
+function setupDrop(elId, cb) {
+  const el = document.getElementById(elId);
+  el.addEventListener("dragover", e => { e.preventDefault(); el.classList.add("dragover"); });
+  el.addEventListener("dragleave", () => el.classList.remove("dragover"));
+  el.addEventListener("drop", e => {
+    e.preventDefault();
+    el.classList.remove("dragover");
+    if (e.dataTransfer.files[0]) cb(e.dataTransfer.files[0]);
+  });
+}
+setupDrop("sourceDrop", handleSourceFile);
+setupDrop("partDrop", handlePartFile);
+
+fetchState();
+</script>
+</body>
+</html>
