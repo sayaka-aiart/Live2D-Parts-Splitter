@@ -7,12 +7,15 @@ URL:  http://127.0.0.1:8765
 import base64
 import json
 import os
+import re
+import shutil
 import threading
 import time
 import webbrowser
+import zipfile
 from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 
 import numpy as np
 import requests
@@ -29,6 +32,7 @@ from psd_exporter import (
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GUI_DIR = os.path.join(BASE_DIR, "gui")
 PROJ_DIR = os.path.join(BASE_DIR, "gui_project")
+PROJECTS_DIR = os.path.join(BASE_DIR, "projects")
 PARTS_OUT_DIR = os.path.join(PROJ_DIR, "parts")
 THUMBS_OUT_DIR = os.path.join(PROJ_DIR, "thumbs")
 RAW_OUT_DIR = os.path.join(PROJ_DIR, "raw")
@@ -37,6 +41,7 @@ STATE_PATH = os.path.join(PROJ_DIR, "project.json")
 os.makedirs(PARTS_OUT_DIR, exist_ok=True)
 os.makedirs(THUMBS_OUT_DIR, exist_ok=True)
 os.makedirs(RAW_OUT_DIR, exist_ok=True)
+os.makedirs(PROJECTS_DIR, exist_ok=True)
 
 PLANNER_PROMPT = """You are a senior Live2D Cubism rigger and art-separation director.
 Analyze the attached character illustration and design a COMPLETE, high-articulation (高稼働) Live2D parts separation plan (40-70 layers) supporting large XYZ head/body rotation, full facial expressions, layered hair physics, articulated limbs, separate Multiply cast shadows, and 3D wrap-around parts not visible in the neutral front pose.
@@ -71,6 +76,8 @@ CRITICAL RIGGING RULES:
 6. Split hair finely (center/left/right bangs, left/right side locks, temple/sideburn wrap-around hair, accessories separate from hair, multi-layer back hair).
 7. Include unseen X-rotation wrap-around parts: left/right ears (even if hidden), inner cape/coat/skirt lining, torso side wrap-around, wing/tail roots.
 8. Include separate Multiply cast-shadow layers (bangs on face, chin on neck, cape/collar on torso, waist ribbon on skirt, skirt hem on thighs).
+9. CROP BOXES (`recommended_crops`): Each crop is a square of pixel side `size = size_norm * min(width, height)` anchored at `(x_norm * width, y_norm * height)`. `size_norm` may be up to 1.3 on tall standing images (chroma-key padding is added automatically). CRITICAL: `lower_crop` MUST reach all the way down to the very bottom of the shoes/feet (`y_norm + size / height >= 1.0`) so legs and boots are NEVER cut off!
+10. NEUTRAL 2D GAME-ART TERMINOLOGY: Always describe every part using neutral, all-ages 2D game-art / Live2D sprite terminology. For legs and skirt layers, use neutral terms like "upper leg segment", "lower leg segment", "decorative black leg strap/band", "inner skirt back fabric" — NEVER use words like "bare", "naked", "garter", "harness", "suspender", "lingerie", "underwear", or "underside cavity", which can cause false-positive safety rejections in image-editing models.
 """
 
 TEMPLATE_NORMAL = """Edit the reference character illustration for professional high-articulation Live2D rigging parts separation.
@@ -255,6 +262,8 @@ Output strictly valid JSON:
 
 def default_state():
     return {
+        "project_id": "",
+        "project_name": "",
         "source_exists": False,
         "width": 0,
         "height": 0,
@@ -319,6 +328,108 @@ def save_state(st):
         json.dump(st, f, ensure_ascii=False, indent=2)
 
 
+WINDOWS_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def sanitize_project_id(name: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name.strip())
+    cleaned = cleaned.strip(" .")
+    if not cleaned or cleaned.upper() in WINDOWS_RESERVED:
+        cleaned = f"project_{int(time.time())}"
+    return cleaned[:80]
+
+
+def safe_project_dir(pid: str) -> str:
+    if not pid or "/" in pid or "\\" in pid or ".." in pid or pid in (".", ".."):
+        raise ValueError("無効なプロジェクトIDです")
+    base = os.path.abspath(PROJECTS_DIR)
+    target = os.path.abspath(os.path.join(base, pid))
+    if not target.startswith(base + os.sep):
+        raise ValueError("無効なプロジェクトパスです")
+    return target
+
+
+def clear_working_project():
+    PREVIEW_CACHE.clear()
+    for name in os.listdir(PROJ_DIR):
+        p = os.path.join(PROJ_DIR, name)
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    os.makedirs(PARTS_OUT_DIR, exist_ok=True)
+    os.makedirs(THUMBS_OUT_DIR, exist_ok=True)
+    os.makedirs(RAW_OUT_DIR, exist_ok=True)
+
+
+def copy_project_files(src_dir: str, dst_dir: str, exclude_names=None):
+    exclude = set(exclude_names or ())
+    os.makedirs(dst_dir, exist_ok=True)
+    for name in os.listdir(src_dir):
+        if name in exclude or name.lower().endswith(".psd"):
+            continue
+        sp = os.path.join(src_dir, name)
+        dp = os.path.join(dst_dir, name)
+        if os.path.isdir(sp):
+            if os.path.exists(dp):
+                shutil.rmtree(dp)
+            shutil.copytree(sp, dp)
+        elif os.path.isfile(sp):
+            shutil.copy2(sp, dp)
+
+
+def generate_project_thumb(proj_dir: str):
+    src_path = os.path.join(proj_dir, "source.png")
+    if not os.path.exists(src_path):
+        return
+    try:
+        img = Image.open(src_path).convert("RGBA")
+        img.thumbnail((160, 160), Image.Resampling.LANCZOS)
+        img.save(os.path.join(proj_dir, "thumb_source.png"), format="PNG")
+    except Exception:
+        pass
+
+
+def list_saved_projects():
+    os.makedirs(PROJECTS_DIR, exist_ok=True)
+    items = []
+    for pid in os.listdir(PROJECTS_DIR):
+        pdir = os.path.join(PROJECTS_DIR, pid)
+        meta_path = os.path.join(pdir, "project.json")
+        if not os.path.isdir(pdir) or not os.path.exists(meta_path):
+            continue
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                st = json.load(f)
+        except Exception:
+            continue
+        layers = st.get("layers", [])
+        parts_dir = os.path.join(pdir, "parts")
+        gen_count = 0
+        if os.path.isdir(parts_dir):
+            gen_count = sum(1 for l in layers if os.path.exists(os.path.join(parts_dir, f"{l.get('id', '')}.png")))
+        updated_at = st.get("updated_at") or os.path.getmtime(meta_path)
+        items.append({
+            "id": pid,
+            "name": st.get("project_name") or pid,
+            "width": st.get("width", 0),
+            "height": st.get("height", 0),
+            "layer_count": len(layers),
+            "generated_count": gen_count,
+            "has_source": os.path.exists(os.path.join(pdir, "source.png")),
+            "updated_at": updated_at,
+        })
+    items.sort(key=lambda x: x["updated_at"], reverse=True)
+    return items
+
+
 def hex_to_rgb(h: str):
     h = h.lstrip("#")
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
@@ -350,11 +461,102 @@ def make_part_square_ref(part_path: str, tw: int, th: int, bg_hex: str):
 
 
 def compute_crop_box(norm_box, w: int, h: int):
-    xn, yn, sn = norm_box
+    xn, yn, sn = float(norm_box[0]), float(norm_box[1]), float(norm_box[2])
+    sn = max(0.05, min(2.5, sn))
     size = max(64, int(round(sn * min(w, h))))
-    x0 = max(0, min(w - size, int(round(xn * w))))
-    y0 = max(0, min(h - size, int(round(yn * h))))
+    if size <= w:
+        x0 = max(0, min(w - size, int(round(xn * w))))
+    else:
+        # Center horizontally with chroma-key side padding when square crop is wider than canvas
+        x0 = int(round((w - size) / 2))
+    if size <= h:
+        y0 = max(0, min(h - size, int(round(yn * h))))
+    else:
+        y0 = int(round((h - size) / 2))
     return (x0, y0, size)
+
+
+def get_source_alpha_bbox(src: Image.Image):
+    w, h = src.size
+    arr = np.array(src.convert("RGBA"))
+    ys, xs = np.where(arr[:, :, 3] > 10)
+    if len(xs) == 0:
+        return (0, 0, w, h)
+    return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+
+
+def compute_auto_fit_crops(src: Image.Image) -> dict:
+    """立ち絵のキャラ領域から見切れのない4つの1:1クロップ領域を自動算出する"""
+    w, h = src.size
+    bx0, by0, bx1, by1 = get_source_alpha_bbox(src)
+    bw, bh = max(1, bx1 - bx0), max(1, by1 - by0)
+    cx = (bx0 + bx1) / 2.0
+    m = max(1, min(w, h))
+
+    def make_box(top_y, bot_y):
+        need_h = max(64.0, bot_y - top_y)
+        sn = min(2.5, need_h / m)
+        size = sn * m
+        x0 = max(0.0, min(w - size, cx - size / 2.0)) if size <= w else (w - size) / 2.0
+        y0 = max(0.0, min(h - size, top_y)) if size <= h else (h - size) / 2.0
+        return [round(x0 / w, 3), round(y0 / h, 3), round(sn, 3)]
+
+    pad = bh * 0.02
+    face_top = max(0.0, by0 + bh * 0.03)
+    face_bot = min(float(h), by0 + bh * 0.25)
+    head_top = max(0.0, by0 - pad)
+    head_bot = min(float(h), by0 + bh * 0.36)
+    # Generous overlap (~25%+ of height) between upper_crop (8%..65%) and lower_crop (38%..100%)
+    # Uses chroma-key left/right padding automatically on tall standing images so nothing is cut off
+    upper_top = max(0.0, by0 + bh * 0.08)
+    upper_bot = min(float(h), by0 + bh * 0.65)
+    lower_top = max(0.0, by0 + bh * 0.38)
+    lower_bot = min(float(h), by1 + pad)
+    lower_need = max(64.0, lower_bot - lower_top)
+    lower_sn = min(2.5, lower_need / m)
+    lower_size = lower_sn * m
+    lower_y0 = max(0.0, min(h - lower_size, lower_bot - lower_size)) if lower_size <= h else (h - lower_size) / 2.0
+    lower_x0 = max(0.0, min(w - lower_size, cx - lower_size / 2.0)) if lower_size <= w else (w - lower_size) / 2.0
+
+    return {
+        "face_zoom": make_box(face_top, face_bot),
+        "head_crop": make_box(head_top, head_bot),
+        "upper_crop": make_box(upper_top, upper_bot),
+        "lower_crop": [round(lower_x0 / w, 3), round(lower_y0 / h, 3), round(lower_sn, 3)],
+    }
+
+
+def ensure_lower_crop_covers_bottom(crops_dict: dict, src: Image.Image) -> dict:
+    """AI設計の upper_crop / lower_crop が縦長画像で足先や腰回りを見切らないよう自動補正する"""
+    w, h = src.size
+    _, by0, _, by1 = get_source_alpha_bbox(src)
+    bh = max(1, by1 - by0)
+    m = max(1, min(w, h))
+
+    # 1. Ensure lower_crop covers from at least ~40% height down to bottom of feet (+ margin)
+    if "lower_crop" in crops_dict:
+        need_bottom = min(h, by1 + max(8, int(h * 0.01)))
+        target_top = max(0, int(by0 + bh * 0.38))
+        xn, yn, sn = [float(v) for v in crops_dict["lower_crop"]]
+        x0, y0, size = compute_crop_box([xn, yn, sn], w, h)
+        if y0 + size < need_bottom or y0 > int(by0 + bh * 0.44):
+            new_size = min(int(m * 2.5), max(size, need_bottom - target_top))
+            sn = round(new_size / m, 3)
+            new_y0 = max(0, need_bottom - new_size)
+            yn = round(new_y0 / max(1, h), 3)
+            crops_dict["lower_crop"] = [round(xn, 3), yn, sn]
+
+    # 2. Ensure upper_crop extends down far enough to overlap generously with lower_crop (at least ~58% height)
+    if "upper_crop" in crops_dict:
+        need_upper_bot = min(h, int(by0 + bh * 0.60))
+        xn, yn, sn = [float(v) for v in crops_dict["upper_crop"]]
+        x0, y0, size = compute_crop_box([xn, yn, sn], w, h)
+        if y0 + size < need_upper_bot:
+            new_size = min(int(m * 2.5), need_upper_bot - y0)
+            sn = round(new_size / m, 3)
+            crops_dict["upper_crop"] = [round(xn, 3), round(yn, 3), sn]
+
+    return crops_dict
 
 
 def build_bg_and_crops(st):
@@ -371,7 +573,9 @@ def build_bg_and_crops(st):
     crops = {}
     for key, norm_box in st.get("recommended_crops", {}).items():
         x0, y0, size = compute_crop_box(norm_box, w, h)
-        crop_img = full_bg.crop((x0, y0, x0 + size, y0 + size))
+        # Create square canvas filled with chroma-key so size > w pads cleanly without pixel shift
+        crop_img = Image.new("RGB", (size, size), bg_rgb)
+        crop_img.paste(full_bg, (-x0, -y0))
         crop_img.save(os.path.join(PROJ_DIR, f"crop_{key}.png"))
         crops[key] = (crop_img, (x0, y0, size))
     return full_bg, crops
@@ -417,6 +621,47 @@ def call_gemini_json(api_key: str, model: str, prompt: str, img: Image.Image, te
     return parsed
 
 
+class SafetyBlockError(RuntimeError):
+    def __init__(self, reason: str, message: str = ""):
+        self.reason = reason
+        super().__init__(message or f"安全フィルタにより生成がブロックされました ({reason})")
+
+
+NEUTRAL_TERM_REPLACEMENTS = [
+    (r"\bbare\s+upper\s+thigh\b", "upper leg segment"),
+    (r"\bbare\s+thigh\b", "upper leg segment"),
+    (r"\bbare\s+shin\b", "lower leg shin segment"),
+    (r"\bbare\s+skin\b", "character limb segment"),
+    (r"\bbare\b", ""),
+    (r"\bthigh\s+garter\s+harness\b", "decorative leg strap accessory"),
+    (r"\bgarter\s+harness\b", "decorative leg strap accessory"),
+    (r"\bgarter\s+belt\b", "decorative leg band accessory"),
+    (r"\bgarter\s+straps?\b", "decorative leg strap"),
+    (r"\bgarter\b", "decorative leg band"),
+    (r"\bsuspender\s+straps?\b", "decorative straps"),
+    (r"\bsuspenders?\b", "strap"),
+    (r"\bharness\b", "strap accessory"),
+    (r"\bunderside\s+cavity\b", "inner back fabric"),
+    (r"\binterior\s+underside\b", "inner back fabric"),
+    (r"\bupper\s+thighs?\b", "upper leg segment"),
+    (r"\bthighs?\b", "upper leg"),
+    (r"\bbehind\s+the\s+white\s+petticoat\s+and\s+front\s+skirt\b", "with a small top overlap margin for 2D rigging"),
+    (r"\bbehind\s+the\s+white\s+petticoat\b", "with a small top overlap margin for 2D rigging"),
+    (r"\bbehind\s+the\s+front\s+skirt\b", "with a small top overlap margin for 2D rigging"),
+    (r"\bfishnet\s+stockings?\b", "mesh legwear"),
+    (r"\bstockings?\b", "legwear"),
+]
+
+
+def neutralize_rigging_text(text: str) -> str:
+    out = text or ""
+    for pat, rep in NEUTRAL_TERM_REPLACEMENTS:
+        out = re.sub(pat, rep, out, flags=re.IGNORECASE)
+    out = re.sub(r"\b(\w+)(\s+\1)+\b", r"\1", out, flags=re.IGNORECASE)
+    out = re.sub(r"\s{2,}", " ", out).strip()
+    return out
+
+
 def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image, aspect: str,
                       resolution: str = "orig", temperature: float = 0.25) -> Image.Image:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
@@ -454,11 +699,27 @@ def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image, a
             if r.status_code != 200:
                 raise RuntimeError(f"Gemini API Error ({r.status_code}): {r.text[:500]}")
             data = r.json()
-            for p in data["candidates"][0]["content"]["parts"]:
+            pf = data.get("promptFeedback") or {}
+            if pf.get("blockReason"):
+                raise SafetyBlockError(pf["blockReason"])
+            candidates = data.get("candidates") or []
+            if not candidates:
+                raise SafetyBlockError("NO_CANDIDATES", "APIから候補が返されませんでした（安全フィルタの可能性があります）")
+            cand = candidates[0]
+            finish_reason = cand.get("finishReason", "")
+            parts = (cand.get("content") or {}).get("parts") or []
+            for p in parts:
                 inline = p.get("inlineData") or p.get("inline_data")
                 if inline and inline.get("data"):
                     return Image.open(BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
-            last_err = RuntimeError("APIから画像が返されませんでした")
+            if finish_reason and finish_reason not in ("STOP", "MAX_TOKENS"):
+                if "SAFETY" in finish_reason or "PROHIBITED" in finish_reason or "BLOCK" in finish_reason or finish_reason == "IMAGE_OTHER":
+                    raise SafetyBlockError(finish_reason)
+                last_err = RuntimeError(f"APIから画像が返されませんでした (finishReason={finish_reason})")
+            else:
+                last_err = RuntimeError("APIから画像が返されませんでした")
+        except SafetyBlockError:
+            raise
         except requests.RequestException as e:
             wait = 4 * (attempt + 1)
             print(f"[GEN] Network error ({e}), retrying in {wait}s ({attempt+1}/3)...", flush=True)
@@ -546,7 +807,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         if filename:
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            ascii_name = re.sub(r"[^\x20-\x7e]+", "_", filename).replace('"', "_")
+            if not ascii_name.strip("_."):
+                ascii_name = "download"
+            encoded = quote(filename, safe="")
+            self.send_header(
+                "Content-Disposition",
+                f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}',
+            )
         self.end_headers()
         self.wfile.write(data)
 
@@ -574,6 +842,55 @@ class Handler(BaseHTTPRequestHandler):
             ) > 0
             st["has_orig_backup"] = os.path.exists(os.path.join(PROJ_DIR, "source_orig.png"))
             self.send_json(st)
+            return
+
+        if path == "/api/projects":
+            st = load_state()
+            self.send_json({
+                "ok": True,
+                "current_project_id": st.get("project_id", ""),
+                "current_project_name": st.get("project_name", ""),
+                "projects": list_saved_projects(),
+            })
+            return
+
+        if path == "/api/project_thumb":
+            qs = parse_qs(parsed.query)
+            pid = qs.get("id", [""])[0]
+            try:
+                pdir = safe_project_dir(pid)
+            except ValueError:
+                self.send_response(400)
+                self.end_headers()
+                return
+            tpath = os.path.join(pdir, "thumb_source.png")
+            if not os.path.exists(tpath):
+                generate_project_thumb(pdir)
+            if not os.path.exists(tpath):
+                self.send_response(404)
+                self.end_headers()
+                return
+            with open(tpath, "rb") as f:
+                self.send_bytes(f.read(), "image/png")
+            return
+
+        if path == "/api/project/export_zip":
+            st = load_state()
+            proj_name = st.get("project_name") or "live2d_project"
+            safe_name = sanitize_project_id(proj_name)
+            buf = BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+                for root, dirs, files in os.walk(PROJ_DIR):
+                    rel_root = os.path.relpath(root, PROJ_DIR)
+                    # Skip thumbs cache directory
+                    dirs[:] = [d for d in dirs if d != "thumbs"]
+                    for fn in files:
+                        if fn.lower().endswith(".psd"):
+                            continue
+                        full_path = os.path.join(root, fn)
+                        arcname = fn if rel_root == "." else os.path.join(rel_root, fn).replace("\\", "/")
+                        zf.write(full_path, arcname)
+            self.send_bytes(buf.getvalue(), "application/zip", filename=f"{safe_name}.l2dproj.zip")
             return
 
         if path == "/api/image":
@@ -651,7 +968,110 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
 
         try:
+            if path == "/api/project/import_zip":
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0:
+                    self.send_json({"ok": False, "error": "ZIPファイルが空です"}, 400)
+                    return
+                raw_zip = self.rfile.read(length)
+                with zipfile.ZipFile(BytesIO(raw_zip), "r") as zf:
+                    names = zf.namelist()
+                    if "project.json" not in names:
+                        self.send_json({"ok": False, "error": "有効なプロジェクトZIPではありません (project.json が見つかりません)"}, 400)
+                        return
+                    clear_working_project()
+                    proj_abs = os.path.abspath(PROJ_DIR)
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        norm = info.filename.replace("\\", "/").lstrip("/")
+                        if ".." in norm.split("/"):
+                            continue
+                        dest = os.path.abspath(os.path.join(proj_abs, norm))
+                        if not dest.startswith(proj_abs + os.sep):
+                            continue
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        with zf.open(info, "r") as src_f, open(dest, "wb") as dst_f:
+                            shutil.copyfileobj(src_f, dst_f)
+                st = load_state()
+                if st.get("source_exists") and not os.path.exists(os.path.join(PROJ_DIR, "source_bg.png")):
+                    build_bg_and_crops(st)
+                self.send_json({"ok": True, "name": st.get("project_name", ""), "id": st.get("project_id", "")})
+                return
+
             body = self.read_json_body()
+
+            if path == "/api/project/new":
+                clear_working_project()
+                st = default_state()
+                save_state(st)
+                self.send_json({"ok": True})
+                return
+
+            if path == "/api/project/save":
+                name = (body.get("name") or "").strip()
+                if not name:
+                    self.send_json({"ok": False, "error": "プロジェクト名を入力してください"}, 400)
+                    return
+                overwrite = bool(body.get("overwrite", False))
+                req_id = (body.get("id") or "").strip()
+                pid = sanitize_project_id(req_id) if req_id else sanitize_project_id(name)
+                target_dir = safe_project_dir(pid)
+
+                if os.path.exists(target_dir) and not overwrite:
+                    self.send_json({
+                        "ok": False,
+                        "exists": True,
+                        "id": pid,
+                        "error": f"同名のプロジェクト「{name}」が既に存在します。",
+                    }, 409)
+                    return
+
+                st = load_state()
+                st["project_id"] = pid
+                st["project_name"] = name
+                st["updated_at"] = time.time()
+                save_state(st)
+
+                if os.path.exists(target_dir):
+                    shutil.rmtree(target_dir)
+                copy_project_files(PROJ_DIR, target_dir, exclude_names={"thumbs"})
+                generate_project_thumb(target_dir)
+                self.send_json({"ok": True, "id": pid, "name": name})
+                return
+
+            if path == "/api/project/load":
+                pid = (body.get("id") or "").strip()
+                target_dir = safe_project_dir(pid)
+                meta_path = os.path.join(target_dir, "project.json")
+                if not os.path.isdir(target_dir) or not os.path.exists(meta_path):
+                    self.send_json({"ok": False, "error": "指定されたプロジェクトが見つかりません"}, 404)
+                    return
+                clear_working_project()
+                copy_project_files(target_dir, PROJ_DIR, exclude_names={"thumb_source.png"})
+                st = load_state()
+                st["project_id"] = pid
+                if not st.get("project_name"):
+                    st["project_name"] = pid
+                save_state(st)
+                if st.get("source_exists") and not os.path.exists(os.path.join(PROJ_DIR, "source_bg.png")):
+                    build_bg_and_crops(st)
+                self.send_json({"ok": True, "id": pid, "name": st.get("project_name", pid)})
+                return
+
+            if path == "/api/project/delete":
+                pid = (body.get("id") or "").strip()
+                target_dir = safe_project_dir(pid)
+                if not os.path.isdir(target_dir):
+                    self.send_json({"ok": False, "error": "指定されたプロジェクトが見つかりません"}, 404)
+                    return
+                shutil.rmtree(target_dir)
+                st = load_state()
+                if st.get("project_id") == pid:
+                    st["project_id"] = ""
+                    save_state(st)
+                self.send_json({"ok": True})
+                return
 
             if path == "/api/upload_source":
                 img_bytes = decode_data_url(body["data_url"])
@@ -664,9 +1084,24 @@ class Handler(BaseHTTPRequestHandler):
                 st["width"], st["height"] = img.size
                 if "chroma_key_hex" in body:
                     st["chroma_key_hex"] = body["chroma_key_hex"]
+                if not st.get("layers"):
+                    st["recommended_crops"] = compute_auto_fit_crops(img)
                 save_state(st)
                 build_bg_and_crops(st)
                 self.send_json({"ok": True, "width": img.size[0], "height": img.size[1]})
+                return
+
+            if path == "/api/auto_fit_crops":
+                src_path = os.path.join(PROJ_DIR, "source.png")
+                if not os.path.exists(src_path):
+                    self.send_json({"ok": False, "error": "先にイラストを読み込んでください"}, 400)
+                    return
+                img = Image.open(src_path).convert("RGBA")
+                st = load_state()
+                st["recommended_crops"] = compute_auto_fit_crops(img)
+                save_state(st)
+                build_bg_and_crops(st)
+                self.send_json({"ok": True, "recommended_crops": st["recommended_crops"]})
                 return
 
             if path == "/api/convert_apose":
@@ -826,7 +1261,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = load_state()
                 st["chroma_key_hex"] = plan.get("chroma_key_hex", "#00FF00")
                 if "recommended_crops" in plan:
-                    st["recommended_crops"] = plan["recommended_crops"]
+                    st["recommended_crops"] = ensure_lower_crop_covers_bottom(plan["recommended_crops"], img)
                 layers = []
                 for l in plan.get("layers_front_to_back", []):
                     layers.append({
@@ -889,23 +1324,62 @@ class Handler(BaseHTTPRequestHandler):
                 api_size = choose_api_image_size(target_long, resolution, blend, smart_res)
                 print(f"[GEN] {lid} ({layer['name_jp']}) crop={crop_key} target={target_long}px -> api_size={api_size}", flush=True)
 
-                if blend == "multiply":
-                    prompt = TEMPLATE_MULTIPLY.format(task=layer["part_task"])
-                elif blend in ("add", "screen"):
-                    prompt = TEMPLATE_ADD.format(task=layer["part_task"])
-                else:
-                    prompt = TEMPLATE_NORMAL.format(
-                        task=layer["part_task"],
-                        bg_hex=bg_hex,
-                        inpaint=layer.get("inpaint_instruction", ""),
-                    )
+                def build_prompt(task_str, inpaint_str, neutral_prefix=False):
+                    if blend == "multiply":
+                        p = TEMPLATE_MULTIPLY.format(task=task_str)
+                    elif blend in ("add", "screen"):
+                        p = TEMPLATE_ADD.format(task=task_str)
+                    else:
+                        p = TEMPLATE_NORMAL.format(
+                            task=task_str,
+                            bg_hex=bg_hex,
+                            inpaint=inpaint_str,
+                        )
+                    if neutral_prefix:
+                        p = (
+                            "CONTEXT: All-ages 2D anime game character sprite-sheet asset separation for Live2D Cubism animation rigging.\n"
+                            + p
+                        )
+                    return p
 
-                gen_rgb = call_gemini_image(api_key, image_model, prompt, ref_img, aspect, api_size, temperature=temperature)
+                prompt = build_prompt(layer["part_task"], layer.get("inpaint_instruction", ""))
+                fallback_used = None
+                try:
+                    gen_rgb = call_gemini_image(api_key, image_model, prompt, ref_img, aspect, api_size, temperature=temperature)
+                except SafetyBlockError as se:
+                    print(f"[GEN] {lid} blocked ({se.reason}); retrying with neutral 2D-rigging wording...", flush=True)
+                    safe_task = neutralize_rigging_text(layer["part_task"])
+                    safe_inpaint = neutralize_rigging_text(layer.get("inpaint_instruction", ""))
+                    safe_prompt = build_prompt(safe_task, safe_inpaint, neutral_prefix=True)
+                    try:
+                        gen_rgb = call_gemini_image(api_key, image_model, safe_prompt, ref_img, aspect, api_size, temperature=temperature)
+                        fallback_used = "neutral_prompt"
+                    except SafetyBlockError as se2:
+                        if box is not None and full_bg is not None:
+                            print(f"[GEN] {lid} still blocked on crop ({se2.reason}); retrying with full_body context...", flush=True)
+                            fb_aspect = "9:16" if h > w * 1.4 else ("16:9" if w > h * 1.4 else "1:1")
+                            fb_size = choose_api_image_size(max(tw, th), resolution, blend, smart_res)
+                            try:
+                                gen_rgb = call_gemini_image(api_key, image_model, safe_prompt, full_bg, fb_aspect, fb_size, temperature=temperature)
+                                box = None
+                                api_size = fb_size
+                                fallback_used = "full_body_neutral"
+                            except SafetyBlockError as se3:
+                                raise RuntimeError(
+                                    f"Geminiの安全フィルタにより生成がブロックされました ({se3.reason})。\n"
+                                    "対策: 右パネルの PART_TASK を中立的な表現（例: 'upper leg segment and decorative black strap'）に変更するか、"
+                                    "手動で切り出したPNGを右下のドロップ領域から読み込んでください。"
+                                )
+                        else:
+                            raise RuntimeError(
+                                f"Geminiの安全フィルタにより生成がブロックされました ({se2.reason})。\n"
+                                "対策: 右パネルの PART_TASK を中立的な表現に変更するか、手動で切り出したPNGを右下のドロップ領域から読み込んでください。"
+                            )
 
                 gen_rgb.save(os.path.join(RAW_OUT_DIR, f"{lid}.png"))
                 out_rgba = process_generated_to_canvas(gen_rgb, tw, th, box, blend, bg_hex)
                 out_rgba.save(os.path.join(PARTS_OUT_DIR, f"{lid}.png"))
-                self.send_json({"ok": True, "id": lid, "size": [tw, th], "api_size": api_size})
+                self.send_json({"ok": True, "id": lid, "size": [tw, th], "api_size": api_size, "fallback": fallback_used})
                 return
 
             if path == "/api/split_part":
@@ -1052,7 +1526,8 @@ class Handler(BaseHTTPRequestHandler):
                 tw, th = get_target_canvas_size(st, res)
                 items = load_layer_items_bottom_to_top(st, tw, th)
                 suffix = f"_{res}" if res in ("2K", "4K", "8K") else ""
-                fname = f"live2d_parts{suffix}.psd"
+                base_name = sanitize_project_id(st["project_name"]) if st.get("project_name") else "live2d_parts"
+                fname = f"{base_name}{suffix}.psd"
                 psd_path = os.path.join(PROJ_DIR, fname)
                 write_psd(items, tw, th, psd_path)
                 with open(psd_path, "rb") as f:

@@ -33,17 +33,41 @@
     height: 56px;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
-    padding: 0 16px;
+    padding: 0 12px;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     flex-shrink: 0;
+    overflow-x: auto;
   }
   header h1 {
-    font-size: 15px;
+    font-size: 14px;
     margin: 0;
     white-space: nowrap;
     letter-spacing: 0.02em;
+  }
+  .proj-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 6px;
+    background: #12151e;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    flex-shrink: 0;
+  }
+  .proj-badge {
+    font-size: 11px;
+    color: var(--muted);
+    max-width: 130px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0 4px;
+  }
+  .proj-badge.saved {
+    color: #b7adff;
+    font-weight: 600;
   }
   .spacer { flex: 1; }
   input, select, textarea {
@@ -323,6 +347,37 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 12px;
+    width: 100%;
+    max-width: 980px;
+  }
+  .crop-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .crop-controls {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    width: 100%;
+    font-size: 11px;
+  }
+  .crop-controls label {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--muted);
+    font-size: 10px;
+  }
+  .crop-controls input {
+    width: 100%;
+    padding: 3px 5px;
+    font-size: 11px;
   }
   .loading-overlay {
     position: fixed;
@@ -355,13 +410,110 @@
     animation: spin 0.8s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(11, 13, 20, 0.72);
+    backdrop-filter: blur(3px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 9000;
+  }
+  .modal-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    width: 560px;
+    max-width: 92vw;
+    max-height: 82vh;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
+    overflow: hidden;
+  }
+  .modal-header {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .modal-body {
+    padding: 14px 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .modal-footer {
+    padding: 10px 16px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .proj-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 46vh;
+    overflow-y: auto;
+  }
+  .proj-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .proj-item.current {
+    border-color: var(--accent);
+    background: rgba(124, 108, 255, 0.12);
+  }
+  .proj-thumb {
+    width: 48px;
+    height: 48px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #141720;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+  .proj-info {
+    flex: 1;
+    min-width: 0;
+  }
+  .proj-title {
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .proj-meta {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
 </style>
 </head>
 <body>
   <header>
     <h1>Live2D パーツ分け &amp; PSDスタジオ</h1>
-    <input id="apiKey" type="password" placeholder="Gemini APIキー (AI Studioで発行)" style="width:220px;" />
-    <input id="imageModel" list="imageModelList" type="text" value="gemini-nano-banana-3" title="画像生成モデルID" style="width:190px;" />
+    <div class="proj-group">
+      <span id="projectBadge" class="proj-badge" title="現在のプロジェクト">未保存</span>
+      <button class="sm" onclick="newProject()" title="新規プロジェクトを作成">新規</button>
+      <button class="sm primary" onclick="quickSaveProject()" title="プロジェクトを保存 (Ctrl+S)">保存</button>
+      <button class="sm" onclick="openLoadModal()" title="保存済みプロジェクトの読込・管理">読込</button>
+    </div>
+    <input id="apiKey" type="password" placeholder="Gemini APIキー" style="width:165px;" />
+    <input id="imageModel" list="imageModelList" type="text" value="gemini-nano-banana-3" title="画像生成モデルID" style="width:160px;" />
     <datalist id="imageModelList">
       <option value="gemini-nano-banana-3">Nano Banana 3 (最新・推奨)</option>
       <option value="gemini-nano-banana-2.1">Nano Banana 2.1</option>
@@ -369,7 +521,7 @@
       <option value="gemini-3-pro-image">Nano Banana Pro</option>
       <option value="gemini-2.5-flash-image">初代 Nano Banana (レガシー)</option>
     </datalist>
-    <input id="plannerModel" list="plannerModelList" type="text" value="gemini-4-neon" title="解析用モデルID" style="width:140px;" />
+    <input id="plannerModel" list="plannerModelList" type="text" value="gemini-4-neon" title="解析用モデルID" style="width:120px;" />
     <datalist id="plannerModelList">
       <option value="gemini-4-neon">Gemini 4 Neon (最新・推奨)</option>
       <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
@@ -572,6 +724,54 @@
     </div>
   </div>
 
+  <!-- Save Project Modal -->
+  <div id="saveModal" class="modal-backdrop" onclick="if(event.target===this) closeSaveModal()">
+    <div class="modal-card" style="width:420px;">
+      <div class="modal-header">
+        <span>プロジェクトを保存</span>
+        <button class="sm" onclick="closeSaveModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>プロジェクト名（projects/ フォルダ内に保存されます）</label>
+          <input id="saveProjectName" type="text" placeholder="例: キャラA_立ち絵" onkeydown="if(event.key==='Enter') submitSaveProject()" />
+        </div>
+        <div style="font-size:11px;color:var(--muted);line-height:1.5;">
+          元イラスト・生成済みパーツ画像・レイヤー設定（名前/並び順/位置補正/プロンプト等）をまとめて保存します。
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button onclick="exportProjectZip()" style="margin-right:auto;" title="バックアップ用ZIPファイルとしてダウンロード">ZIP書き出し</button>
+        <button onclick="closeSaveModal()">キャンセル</button>
+        <button class="primary" onclick="submitSaveProject()">保存する</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Load / Manage Projects Modal -->
+  <div id="loadModal" class="modal-backdrop" onclick="if(event.target===this) closeLoadModal()">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>プロジェクト読込・管理</span>
+        <button class="sm" onclick="closeLoadModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="primary sm" onclick="closeLoadModal(); openSaveModal(true);">名前を付けて保存</button>
+          <button class="sm" onclick="exportProjectZip()">現在をZIP書き出し (.l2dproj.zip)</button>
+          <button class="sm" onclick="document.getElementById('zipFileInput').click()">ZIPから読込</button>
+          <input id="zipFileInput" type="file" accept=".zip" style="display:none;" onchange="importProjectZip(this.files[0]); this.value='';" />
+        </div>
+        <div id="projectList" class="proj-list">
+          <div style="color:var(--muted);font-size:12px;text-align:center;padding:20px;">読み込み中...</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button onclick="closeLoadModal()">閉じる</button>
+      </div>
+    </div>
+  </div>
+
 <script>
 let state = { source_exists: false, width: 0, height: 0, chroma_key_hex: "#00FF00", layers: [] };
 let selectedId = null;
@@ -625,6 +825,7 @@ async function fetchState() {
   document.getElementById("btnImportWs").style.display = state.has_workspace_parts ? "inline-block" : "none";
   document.getElementById("btnRestoreOrig").style.display = (state.is_apose && state.has_orig_backup) ? "inline-block" : "none";
   document.getElementById("btnApose").textContent = state.is_apose ? "Aポーズを再生成" : "Aポーズに変換 (Live2D用)";
+  updateProjectBadge();
   updateDimLabel();
   if (!selectedId && state.layers.length > 0) selectedId = state.layers[0].id;
   renderLayerList();
@@ -883,6 +1084,53 @@ async function saveChromaKey() {
   renderCanvas();
 }
 
+async function updateCropBox(key, idx, pctVal) {
+  if (!state.recommended_crops) state.recommended_crops = {};
+  const box = [...(state.recommended_crops[key] || [0, 0, 1])];
+  const v = parseFloat(pctVal);
+  if (Number.isNaN(v)) return;
+  box[idx] = Math.round((v / 100) * 1000) / 1000;
+  state.recommended_crops[key] = box;
+  await api("/api/update_state", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ recommended_crops: state.recommended_crops }),
+  });
+  imgVer = Date.now();
+  renderCanvas();
+  setStatus(`${key} のクロップ範囲を更新しました（このクロップを使うパーツを再生成すると反映されます）`);
+}
+
+async function alignCropBottom(key) {
+  if (!state.recommended_crops || !state.width || !state.height) return;
+  const box = [...(state.recommended_crops[key] || [0, 0.45, 1.0])];
+  const sizePx = box[2] * Math.min(state.width, state.height);
+  const y0 = Math.max(0, state.height - sizePx);
+  box[1] = Math.round((y0 / state.height) * 1000) / 1000;
+  state.recommended_crops[key] = box;
+  await api("/api/update_state", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ recommended_crops: state.recommended_crops }),
+  });
+  imgVer = Date.now();
+  renderCanvas();
+  setStatus(`${key} を画像の下端（足先まで含む位置）に合わせました！`);
+}
+
+async function autoFitCrops() {
+  try {
+    setStatus("イラストのキャラ範囲から4つのクロップを自動調整中...");
+    const res = await api("/api/auto_fit_crops", { method: "POST", body: "{}" });
+    state.recommended_crops = res.recommended_crops;
+    imgVer = Date.now();
+    renderCanvas();
+    setStatus("キャラ全体が見切れないように4つのクロップを自動フィットしました！");
+  } catch (e) {
+    alert("自動フィットエラー:\n" + e.message);
+  }
+}
+
 function setTab(tab) {
   currentTab = tab;
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === tab));
@@ -946,14 +1194,51 @@ function renderCanvas() {
       `;
     }
   } else if (currentTab === "crops") {
+    const crops = state.recommended_crops || {};
+    const labels = {
+      face_zoom: "顔拡大 (face_zoom)",
+      head_crop: "頭部 (head_crop)",
+      upper_crop: "上半身 (upper_crop)",
+      lower_crop: "下半身 (lower_crop)",
+    };
     area.innerHTML = `
-      <div class="crops-grid">
-        ${["face_zoom","head_crop","upper_crop","lower_crop"].map(k => `
-          <div class="preview-box">
-            <div class="preview-label">${k} (1:1)</div>
-            <img class="checker-img" style="max-height:36vh;" src="/api/image?kind=crop&id=${k}&v=${imgVer}" />
-          </div>
-        `).join("")}
+      <div style="display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;max-width:980px;">
+        <div style="display:flex;align-items:center;gap:8px;width:100%;justify-content:space-between;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 12px;">
+          <span style="font-size:12px;color:var(--muted);">
+            各1:1クロップ領域を調整できます（縦長画像でサイズを100%超にすると左右にクロマキー余白を自動で補います）
+          </span>
+          <button class="primary sm" onclick="autoFitCrops()">キャラ範囲から自動フィット</button>
+        </div>
+        <div class="crops-grid">
+          ${["face_zoom","head_crop","upper_crop","lower_crop"].map(k => {
+            const box = crops[k] || [0, 0, 1];
+            const xPct = Math.round((box[0] || 0) * 1000) / 10;
+            const yPct = Math.round((box[1] || 0) * 1000) / 10;
+            const sPct = Math.round((box[2] || 1) * 1000) / 10;
+            const extraBtn = k === "lower_crop"
+              ? `<button class="sm" onclick="alignCropBottom('lower_crop')" title="足先まで見切れないよう下端に合わせる">下端に合わせる</button>`
+              : "";
+            return `
+            <div class="crop-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;width:100%;">
+                <span class="preview-label" style="font-weight:600;color:var(--text);">${labels[k]}</span>
+                ${extraBtn}
+              </div>
+              <img class="checker-img" style="max-height:30vh;" src="/api/image?kind=crop&id=${k}&v=${imgVer}" />
+              <div class="crop-controls">
+                <label>X位置 (%)
+                  <input type="number" step="1" min="-50" max="100" value="${xPct}" onchange="updateCropBox('${k}', 0, this.value)" />
+                </label>
+                <label>Y位置 (%)
+                  <input type="number" step="1" min="-50" max="100" value="${yPct}" onchange="updateCropBox('${k}', 1, this.value)" />
+                </label>
+                <label>サイズ (%)
+                  <input type="number" step="2" min="10" max="250" value="${sPct}" onchange="updateCropBox('${k}', 2, this.value)" />
+                </label>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
       </div>
     `;
   }
@@ -1236,15 +1521,282 @@ async function exportPsd() {
     const a = document.createElement("a");
     a.href = url;
     const suffix = resVal === "orig" ? "" : `_${resVal}`;
-    a.download = `live2d_parts${suffix}.psd`;
+    const baseName = state.project_name ? state.project_name.replace(/[<>:"/\\|?*]+/g, "_") : "live2d_parts";
+    a.download = `${baseName}${suffix}.psd`;
     a.click();
     URL.revokeObjectURL(url);
-    setStatus(`live2d_parts${suffix}.psd を書き出しました！`);
+    setStatus(`${baseName}${suffix}.psd を書き出しました！`);
   } catch (e) {
     alert("PSD書き出しエラー: " + e.message);
     setStatus("エラー: " + e.message);
   }
 }
+
+// =========================================================================
+// Project Management (New / Save / Load / Delete / ZIP)
+// =========================================================================
+function updateProjectBadge() {
+  const badge = document.getElementById("projectBadge");
+  if (state.project_name) {
+    badge.textContent = state.project_name;
+    badge.title = `プロジェクト: ${state.project_name}` + (state.project_id ? ` (projects/${state.project_id})` : "");
+    badge.classList.add("saved");
+  } else {
+    badge.textContent = "未保存";
+    badge.title = "現在のプロジェクトはまだ保存されていません";
+    badge.classList.remove("saved");
+  }
+}
+
+function formatDateTime(ts) {
+  if (!ts) return "-";
+  const d = new Date(ts * 1000);
+  const pad = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function resetClientCaches() {
+  selectedId = null;
+  for (const k of Object.keys(partVers)) delete partVers[k];
+  imgVer = Date.now();
+}
+
+async function newProject() {
+  if (batchRunning) {
+    alert("一括生成中です。先に停止してください。");
+    return;
+  }
+  if (state.source_exists || (state.layers && state.layers.length > 0)) {
+    const ok = confirm("現在の作業内容をクリアして新規プロジェクトを作成しますか？\n（保存していない変更は失われます）");
+    if (!ok) return;
+  }
+  try {
+    showLoading("新規プロジェクトを作成中...");
+    await api("/api/project/new", { method: "POST", body: "{}" });
+    resetClientCaches();
+    await fetchState();
+    setStatus("新規プロジェクトを作成しました。");
+  } catch (e) {
+    alert("新規作成エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+  } finally {
+    hideLoading();
+  }
+}
+
+function openSaveModal(saveAs = false) {
+  const inp = document.getElementById("saveProjectName");
+  inp.value = saveAs ? (state.project_name || "") : (state.project_name || "");
+  document.getElementById("saveModal").style.display = "flex";
+  setTimeout(() => { inp.focus(); inp.select(); }, 30);
+}
+
+function closeSaveModal() {
+  document.getElementById("saveModal").style.display = "none";
+}
+
+async function quickSaveProject() {
+  if (batchRunning) {
+    alert("一括生成中は保存できません。完了または停止後に保存してください。");
+    return;
+  }
+  if (state.project_id && state.project_name) {
+    try {
+      showLoading(`「${state.project_name}」を上書き保存中...`);
+      await api("/api/project/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: state.project_id, name: state.project_name, overwrite: true }),
+      });
+      await fetchState();
+      const now = new Date();
+      const t = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+      setStatus(`プロジェクト「${state.project_name}」を上書き保存しました (${t})`);
+    } catch (e) {
+      alert("保存エラー:\n" + e.message);
+      setStatus("エラー: " + e.message);
+    } finally {
+      hideLoading();
+    }
+  } else {
+    openSaveModal(false);
+  }
+}
+
+async function submitSaveProject() {
+  const name = document.getElementById("saveProjectName").value.trim();
+  if (!name) {
+    alert("プロジェクト名を入力してください。");
+    return;
+  }
+  try {
+    showLoading(`「${name}」を保存中...`);
+    let res = await fetch("/api/project/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, overwrite: false }),
+    });
+    if (res.status === 409) {
+      hideLoading();
+      const ok = confirm(`同名のプロジェクト「${name}」が既に存在します。上書き保存しますか？`);
+      if (!ok) return;
+      showLoading(`「${name}」を上書き保存中...`);
+      res = await fetch("/api/project/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, overwrite: true }),
+      });
+    }
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    closeSaveModal();
+    await fetchState();
+    setStatus(`プロジェクト「${data.name}」を保存しました！ (projects/${data.id})`);
+  } catch (e) {
+    alert("保存エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+  } finally {
+    hideLoading();
+  }
+}
+
+async function openLoadModal() {
+  document.getElementById("loadModal").style.display = "flex";
+  await refreshProjectList();
+}
+
+function closeLoadModal() {
+  document.getElementById("loadModal").style.display = "none";
+}
+
+async function refreshProjectList() {
+  const listEl = document.getElementById("projectList");
+  listEl.innerHTML = `<div style="color:var(--muted);font-size:12px;text-align:center;padding:20px;">読み込み中...</div>`;
+  try {
+    const data = await api("/api/projects");
+    const projects = data.projects || [];
+    if (projects.length === 0) {
+      listEl.innerHTML = `<div style="color:var(--muted);font-size:12px;text-align:center;padding:24px;">保存済みのプロジェクトはまだありません。<br/>上の「保存」ボタンから現在の作業を保存できます。</div>`;
+      return;
+    }
+    listEl.innerHTML = "";
+    const ver = Date.now();
+    for (const p of projects) {
+      const isCur = p.id === data.current_project_id;
+      const div = document.createElement("div");
+      div.className = "proj-item" + (isCur ? " current" : "");
+      const thumbHtml = p.has_source
+        ? `<img class="proj-thumb" src="/api/project_thumb?id=${encodeURIComponent(p.id)}&v=${ver}" />`
+        : `<div class="proj-thumb"></div>`;
+      const dimText = (p.width && p.height) ? `${p.width}×${p.height}px` : "画像なし";
+      div.innerHTML = `
+        ${thumbHtml}
+        <div class="proj-info">
+          <div class="proj-title">${escapeHtml(p.name)}${isCur ? ' <span class="badge normal" style="background:var(--accent);color:#fff;">編集中</span>' : ""}</div>
+          <div class="proj-meta">${dimText} ・ 生成済 ${p.generated_count}/${p.layer_count}層 ・ ${formatDateTime(p.updated_at)}</div>
+        </div>
+        <button class="sm primary" onclick="loadProject('${escapeHtml(p.id).replace(/'/g, "\\'")}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')">読込</button>
+        <button class="sm danger" onclick="deleteProject('${escapeHtml(p.id).replace(/'/g, "\\'")}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')">削除</button>
+      `;
+      listEl.appendChild(div);
+    }
+  } catch (e) {
+    listEl.innerHTML = `<div style="color:var(--danger);font-size:12px;padding:16px;">一覧の取得に失敗しました: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function loadProject(pid, name) {
+  if (batchRunning) {
+    alert("一括生成中です。先に停止してください。");
+    return;
+  }
+  if (state.source_exists || (state.layers && state.layers.length > 0)) {
+    const ok = confirm(`プロジェクト「${name}」を読み込みますか？\n（現在の未保存の変更は上書きされます）`);
+    if (!ok) return;
+  }
+  try {
+    closeLoadModal();
+    showLoading(`「${name}」を読み込み中...`);
+    await api("/api/project/load", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: pid }),
+    });
+    resetClientCaches();
+    await fetchState();
+    if (state.source_exists) await refreshComposite();
+    setStatus(`プロジェクト「${name}」を読み込みました！`);
+  } catch (e) {
+    alert("読込エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+  } finally {
+    hideLoading();
+  }
+}
+
+async function deleteProject(pid, name) {
+  const ok = confirm(`保存済みプロジェクト「${name}」を削除しますか？\nこの操作は元に戻せません。`);
+  if (!ok) return;
+  try {
+    await api("/api/project/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: pid }),
+    });
+    await fetchState();
+    await refreshProjectList();
+    setStatus(`プロジェクト「${name}」を削除しました。`);
+  } catch (e) {
+    alert("削除エラー:\n" + e.message);
+  }
+}
+
+function exportProjectZip() {
+  setStatus("プロジェクトZIPを書き出し中...");
+  const a = document.createElement("a");
+  a.href = `/api/project/export_zip?v=${Date.now()}`;
+  a.click();
+}
+
+async function importProjectZip(file) {
+  if (!file) return;
+  if (batchRunning) {
+    alert("一括生成中です。先に停止してください。");
+    return;
+  }
+  if (state.source_exists || (state.layers && state.layers.length > 0)) {
+    const ok = confirm(`ZIP「${file.name}」を読み込みますか？\n（現在の未保存の変更は上書きされます）`);
+    if (!ok) return;
+  }
+  try {
+    closeLoadModal();
+    showLoading(`ZIPプロジェクトを読み込み中: ${file.name}`);
+    const res = await fetch("/api/project/import_zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: file,
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    resetClientCaches();
+    await fetchState();
+    if (state.source_exists) await refreshComposite();
+    setStatus(`ZIPからプロジェクトを読み込みました！`);
+  } catch (e) {
+    alert("ZIP読込エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+  } finally {
+    hideLoading();
+  }
+}
+
+// Ctrl+S shortcut for Save
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    quickSaveProject();
+  }
+});
 
 // Drag & Drop hooks
 function setupDrop(elId, cb) {

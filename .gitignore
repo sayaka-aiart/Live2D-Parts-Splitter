@@ -3,6 +3,7 @@ _work/
 parts/
 raw_generated/
 gui_project/
+projects/
 output_api/
 api_raw/
 api_parts/
