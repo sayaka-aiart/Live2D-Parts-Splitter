@@ -11,6 +11,10 @@ api_parts/
 *.jpg
 *.jpeg
 *.webp
+!docs/
+!docs/*.png
+!docs/*.jpg
+!docs/*.webp
 *.psd
 *.psb
 

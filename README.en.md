@@ -4,6 +4,8 @@
 
 A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon` + `gemini-nano-banana-3`, etc.) to separate character illustrations into high-articulation Live2D parts and export them as a **layered `.psd` file with Japanese/UTF-8 layer names and blend modes (Normal / Multiply / Add / Screen)**.
 
+![Live2D Parts Separation & PSD Studio Screenshot](docs/screenshot.jpg)
+
 ## Key Features
 
 - **Project Management (New / Save / Load / ZIP)**

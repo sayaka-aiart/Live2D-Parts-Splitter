@@ -4,6 +4,8 @@
 
 Gemini API（`gemini-4-neon` + `gemini-nano-banana-3` 等）を活用して、立ち絵イラストを高稼働 Live2D 向けにパーツ分けし、**日本語レイヤー名・ブレンドモード（通常 / 乗算 / 加算 / スクリーン）付きの `.psd` ファイル** として書き出せるローカル GUI ツール＆プロンプト集です。
 
+![Live2D Parts Separation & PSD Studio スクリーンショット](docs/screenshot.jpg)
+
 ## 主な機能
 
 - **プロジェクト管理（新規 / 保存 / 読込 / ZIP）**
