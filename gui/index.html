@@ -504,7 +504,7 @@
 </style>
 </head>
 <body>
-  <header>
+  <header data-batch-lock>
     <h1>Live2D-Parts-Splitter</h1>
     <div class="proj-group">
       <span id="projectBadge" class="proj-badge" title="現在のプロジェクト">未保存</span>
@@ -545,7 +545,7 @@
   <div class="workspace">
     <!-- Left Panel -->
     <div class="left-panel">
-      <div class="section">
+      <div class="section" data-batch-lock>
         <div class="section-title">
           <span>1. 立ち絵イラスト読込</span>
           <select id="chromaKey" onchange="saveChromaKey()" style="padding:2px 6px;font-size:11px;">
@@ -569,24 +569,31 @@
 
       <div class="section">
         <div class="section-title"><span>2. パーツ構成 &amp; 生成</span></div>
-        <div class="btn-row">
+        <div class="btn-row" data-batch-lock>
           <button class="primary sm" onclick="runAiPlan()">AI自動設計 (40~70層)</button>
           <button class="sm" onclick="loadPreset()">汎用43層プリセット</button>
+        </div>
+        <div class="btn-row">
+          <label for="batchParallel" style="font-size:11px;">同時送信数</label>
+          <input id="batchParallel" type="number" value="50" min="1" max="70" step="1" required
+                 style="width:68px;padding:2px 6px;" title="1〜70件。毎分50件まで。51件以上に設定した場合は、毎分その設定件数まで送信します。" />
         </div>
         <div class="btn-row">
           <button id="btnBatch" class="primary sm" onclick="batchGenerate()">未生成を一括生成</button>
           <button id="btnStop" class="danger sm" onclick="stopBatch()" disabled>停止</button>
         </div>
-        <div id="progressWrap" class="progress-wrap"><div id="progressBar" class="progress-bar"></div></div>
+        <div id="progressWrap" class="progress-wrap" role="progressbar" aria-label="一括生成の進捗" aria-valuenow="0">
+          <div id="progressBar" class="progress-bar"></div>
+        </div>
       </div>
 
-      <div class="section" style="padding-bottom:6px;border-bottom:none;">
+      <div class="section" data-batch-lock style="padding-bottom:6px;border-bottom:none;">
         <div class="section-title" style="margin-bottom:0;">
           <span>レイヤー一覧 (手前 → 奥) <span id="layerCount">0</span></span>
           <button class="sm" onclick="addLayer()">+ 追加</button>
         </div>
       </div>
-      <div id="layerList" class="layer-list"></div>
+      <div id="layerList" class="layer-list" data-batch-lock></div>
     </div>
 
     <!-- Center Preview -->
@@ -607,7 +614,7 @@
           <span id="viewZoomVal" style="min-width:34px;">100%</span>
         </label>
       </div>
-      <div id="canvasArea" class="canvas-area">
+      <div id="canvasArea" class="canvas-area" data-batch-lock>
         <div style="color:var(--muted);text-align:center;">
           左パネルからイラストをドロップするか、「既存18パーツを読込」を押してください。
         </div>
@@ -615,7 +622,7 @@
     </div>
 
     <!-- Right Inspector -->
-    <div class="right-panel" id="inspector">
+    <div class="right-panel" id="inspector" data-batch-lock>
       <div class="section-title"><span>レイヤー詳細・編集</span></div>
       <div id="inspectorEmpty" style="color:var(--muted);font-size:12px;">
         左のリストからレイヤーを選択してください。
@@ -777,6 +784,7 @@ let state = { source_exists: false, width: 0, height: 0, chroma_key_hex: "#00FF0
 let selectedId = null;
 let currentTab = "compare";
 let batchRunning = false;
+let activeBatchId = null;
 let imgVer = Date.now();
 const partVers = Object.create(null);
 function getPartVer(id) { return partVers[id] || 1; }
@@ -1432,58 +1440,112 @@ async function generateSelectedPart() {
   }
 }
 
-async function batchGenerate() {
-  const targets = state.layers.filter(l => !l.has_image);
-  if (targets.length === 0) {
-    alert("未生成のパーツはありません。");
-    return;
-  }
-  batchRunning = true;
-  document.getElementById("btnBatch").disabled = true;
-  document.getElementById("btnStop").disabled = false;
-  const wrap = document.getElementById("progressWrap");
-  const bar = document.getElementById("progressBar");
-  wrap.style.display = "block";
-
-  let done = 0;
-  for (const l of targets) {
-    if (!batchRunning) break;
-    selectedId = l.id;
-    renderLayerList();
-    renderInspector();
-    setStatus(`一括生成中 (${done + 1}/${targets.length}): ${l.name_jp} ...`);
-    try {
-      await api("/api/generate_part", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: l.id,
-          api_key: document.getElementById("apiKey").value.trim(),
-          image_model: document.getElementById("imageModel").value.trim(),
-          resolution: document.getElementById("resolution").value,
-        smart_res: document.getElementById("smartRes").checked,
-        }),
-      });
-      done++;
-      bar.style.width = `${Math.round((done / targets.length) * 100)}%`;
-      partVers[l.id] = Date.now();
-      imgVer = Date.now();
-      await fetchState();
-      await refreshComposite();
-    } catch (e) {
-      alert(`「${l.name_jp}」でエラーが発生したため停止しました:\n${e.message}`);
-      break;
-    }
-  }
-  batchRunning = false;
-  document.getElementById("btnBatch").disabled = false;
+function setBatchControls(running) {
+  batchRunning = running;
+  document.getElementById("btnBatch").disabled = running;
+  document.getElementById("batchParallel").disabled = running;
   document.getElementById("btnStop").disabled = true;
-  setStatus(`一括生成終了 (${done}/${targets.length} 完了)`);
+  document.querySelectorAll("[data-batch-lock]").forEach(node => { node.inert = running; });
 }
 
-function stopBatch() {
-  batchRunning = false;
-  setStatus("停止リクエストを受け付けました（現在のパーツ完了後に停止します）");
+async function batchGenerate() {
+  if (batchRunning) return;
+  const parallel = document.getElementById("batchParallel");
+  if (!parallel.reportValidity()) return;
+  const options = {
+    parallel: parallel.valueAsNumber,
+    api_key: document.getElementById("apiKey").value.trim(),
+    image_model: document.getElementById("imageModel").value.trim(),
+    resolution: document.getElementById("resolution").value,
+    smart_res: document.getElementById("smartRes").checked,
+  };
+  setBatchControls(true);
+  try {
+    const { batch } = await api("/api/batch/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options),
+    });
+    await watchBatch(batch);
+  } catch (e) {
+    setStatus("一括生成エラー: " + e.message);
+  } finally {
+    activeBatchId = null;
+    setBatchControls(false);
+  }
+}
+
+async function watchBatch(batch) {
+  activeBatchId = batch.id;
+  const wrap = document.getElementById("progressWrap");
+  const bar = document.getElementById("progressBar");
+  const stop = document.getElementById("btnStop");
+  wrap.style.display = "block";
+  let displayed = 0;
+
+  while (batch && batch.id === activeBatchId) {
+    const done = batch.completed.length;
+    const percent = Math.round(100 * done / batch.total);
+    bar.style.width = percent + "%";
+    wrap.setAttribute("aria-valuenow", percent);
+    for (const id of batch.completed.slice(displayed)) {
+      partVers[id] = Date.now();
+      const layer = state.layers.find(item => item.id === id);
+      if (layer) layer.has_image = true;
+    }
+    if (done !== displayed) {
+      displayed = done;
+      renderLayerList();
+      renderInspector();
+      if (currentTab === "single") renderCanvas();
+    }
+    stop.disabled = !batch.running || batch.stopping;
+    if (!batch.running) {
+      const status = batch.error ? "一括生成を停止: " + batch.error
+        : batch.stopping ? "一括生成を停止しました" : "一括生成が完了しました";
+      const summary = status + " (" + done + "/" + batch.total + " 件完了)";
+      try {
+        await fetchState();
+        if (done > 0) await refreshComposite();
+        setStatus(summary);
+      } catch (e) {
+        setStatus(summary + "。プレビューの更新に失敗しました: " + e.message);
+      }
+      return;
+    }
+
+    const label = batch.stopping ? "停止待ち" : "一括生成中";
+    const wait = !batch.stopping && batch.next_send_in > 0
+      ? " / 次の送信枠まで " + batch.next_send_in + " 秒" : "";
+    setStatus(label + " (" + done + "/" + batch.total + " 件完了、処理中 " + batch.active + " 件)" + wait);
+    await new Promise(resolve => setTimeout(resolve, 750));
+    try {
+      batch = (await api("/api/batch/status")).batch;
+    } catch {
+      // A brief disconnect should not start a new job or unlock an active project.
+      setStatus("一括生成の状況を再確認中...");
+      await new Promise(resolve => setTimeout(resolve, 1250));
+    }
+  }
+  await fetchState();
+  setStatus("一括生成の状況を取得できませんでした。");
+}
+
+async function stopBatch() {
+  if (!activeBatchId) return;
+  const stop = document.getElementById("btnStop");
+  stop.disabled = true;
+  try {
+    await api("/api/batch/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: activeBatchId }),
+    });
+    setStatus("停止を受け付けました。送信済みの処理が終わるまで待機します。");
+  } catch (e) {
+    stop.disabled = false;
+    setStatus("停止エラー: " + e.message);
+  }
 }
 
 function copyPrompt() {
@@ -1820,7 +1882,20 @@ function setupDrop(elId, cb) {
 setupDrop("sourceDrop", handleSourceFile);
 setupDrop("partDrop", handlePartFile);
 
-fetchState();
+async function initializeGui() {
+  await fetchState();
+  const { batch } = await api("/api/batch/status");
+  if (!batch?.running || batchRunning) return;
+  setBatchControls(true);
+  try {
+    await watchBatch(batch);
+  } finally {
+    activeBatchId = null;
+    setBatchControls(false);
+  }
+}
+
+initializeGui().catch(e => setStatus("初期化エラー: " + e.message));
 </script>
 </body>
 </html>

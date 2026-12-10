@@ -6,6 +6,7 @@ URL:  http://127.0.0.1:8765
 
 import base64
 import json
+import math
 import os
 import re
 import shutil
@@ -15,10 +16,13 @@ import threading
 import time
 import webbrowser
 import zipfile
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
+from uuid import uuid4
 
 import numpy as np
 import requests
@@ -562,26 +566,35 @@ def ensure_lower_crop_covers_bottom(crops_dict: dict, src: Image.Image) -> dict:
     return crops_dict
 
 
+def load_chroma_background(project_dir, bg_hex):
+    with Image.open(os.path.join(project_dir, "source.png")) as image:
+        src = image.convert("RGBA")
+    bg_rgb = hex_to_rgb(bg_hex)
+    bg = Image.new("RGBA", src.size, (*bg_rgb, 255))
+    return Image.alpha_composite(bg, src).convert("RGB")
+
+
+def crop_reference(full_bg, crop_box, bg_hex):
+    x0, y0, size = crop_box
+    crop = Image.new("RGB", (size, size), hex_to_rgb(bg_hex))
+    crop.paste(full_bg, (-x0, -y0))
+    return crop
+
+
 def build_bg_and_crops(st, project_dir=None):
     project_dir = PROJ_DIR if project_dir is None else project_dir
-    src_path = os.path.join(project_dir, "source.png")
-    if not os.path.exists(src_path):
+    if not os.path.exists(os.path.join(project_dir, "source.png")):
         return None, {}
-    src = Image.open(src_path).convert("RGBA")
-    w, h = src.size
-    bg_rgb = hex_to_rgb(st.get("chroma_key_hex", "#00FF00"))
-    bg = Image.new("RGBA", (w, h), (*bg_rgb, 255))
-    full_bg = Image.alpha_composite(bg, src).convert("RGB")
+    bg_hex = st.get("chroma_key_hex", "#00FF00")
+    full_bg = load_chroma_background(project_dir, bg_hex)
     full_bg.save(os.path.join(project_dir, "source_bg.png"))
 
     crops = {}
     for key, norm_box in st.get("recommended_crops", {}).items():
-        x0, y0, size = compute_crop_box(norm_box, w, h)
-        # Create square canvas filled with chroma-key so size > w pads cleanly without pixel shift
-        crop_img = Image.new("RGB", (size, size), bg_rgb)
-        crop_img.paste(full_bg, (-x0, -y0))
+        box = compute_crop_box(norm_box, *full_bg.size)
+        crop_img = crop_reference(full_bg, box, bg_hex)
         crop_img.save(os.path.join(project_dir, f"crop_{key}.png"))
-        crops[key] = (crop_img, (x0, y0, size))
+        crops[key] = (crop_img, box)
     return full_bg, crops
 
 
@@ -590,7 +603,12 @@ MAX_ZIP_EXPANDED_SIZE = 1024**3
 MAX_PROJECT_PIXELS = 8192**2
 PROJECT_PNGS = {"source.png", "source_orig.png", "source_bg.png", "composite.png"}
 PROJECT_IMAGE_DIRS = {"parts", "raw", "thumbs"}
-PROJECT_LOCK = threading.Lock()
+PROJECT_LOCK = threading.RLock()
+MAX_BATCH_PARALLEL = 70
+BASE_BATCH_REQUESTS_PER_MINUTE = 50
+BATCH_SEND_TIMES = deque()
+BATCH_RATE_LOCK = threading.Lock()
+CURRENT_BATCH = None
 
 
 class InvalidProject(ValueError):
@@ -857,8 +875,9 @@ def request_gemini(api_key, model, payload, timeout, attempts=1):
     raise GeminiError(error)
 
 
-def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image, aspect: str,
-                      resolution: str = "orig", temperature: float = 0.25) -> Image.Image:
+def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image | str, aspect: str,
+                      resolution: str = "orig", temperature: float = 0.25,
+                      *, attempts=3, decode=True) -> Image.Image:
     img_cfg = {"aspectRatio": aspect}
     # Select a supported API size before sending the request. PSD size is set separately.
     if model == "gemini-2.5-flash-image":
@@ -872,7 +891,7 @@ def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image, a
         "contents": [{
             "parts": [
                 {"text": prompt},
-                {"inline_data": {"mime_type": "image/png", "data": pil_to_b64_png(img)}},
+                {"inline_data": {"mime_type": "image/png", "data": img if isinstance(img, str) else pil_to_b64_png(img)}},
             ]
         }],
         "generationConfig": {
@@ -882,13 +901,17 @@ def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image, a
         },
     }
 
-    candidate = request_gemini(api_key, model, payload, timeout=240, attempts=3)
+    candidate = request_gemini(api_key, model, payload, timeout=240, attempts=attempts)
     if candidate.get("finishReason") in (None, "STOP", "MAX_TOKENS"):
         for part in (candidate.get("content") or {}).get("parts") or []:
             inline = part.get("inlineData") or part.get("inline_data") or {}
             if inline.get("data"):
                 try:
-                    return Image.open(BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
+                    image = Image.open(BytesIO(base64.b64decode(inline["data"])))
+                    if not decode:
+                        return image
+                    with image:
+                        return image.convert("RGB")
                 except (OSError, ValueError):
                     raise GeminiError("Gemini APIから返された画像を読み込めませんでした") from None
     raise GeminiError("Gemini APIから画像が返されませんでした")
@@ -956,6 +979,163 @@ def load_layer_items_bottom_to_top(st, target_w=None, target_h=None, use_preview
     return items
 
 
+def prepare_part_reference(st, layer, resolution, smart_res, references):
+    bg_hex = st.get("chroma_key_hex", "#00FF00")
+    blend = layer.get("blend_mode", "normal")
+    tw, th = get_target_canvas_size(st, resolution)
+    crop_key = layer.get("crop_source", "full_body")
+    crop_settings = st.get("recommended_crops", {}).get(crop_key)
+    parent_id = layer.get("source_part_id")
+    parent_path = os.path.join(PARTS_OUT_DIR, f"{parent_id}.png")
+
+    if parent_id and os.path.isfile(parent_path):
+        ref_img, box = make_part_square_ref(parent_path, tw, th, bg_hex)
+        reference = pil_to_b64_png(ref_img)
+        aspect = "1:1"
+    else:
+        cache_key = crop_key if crop_settings else "full_body"
+        if cache_key not in references:
+            full_bg = load_chroma_background(PROJ_DIR, bg_hex)
+            if crop_settings:
+                ref_box = compute_crop_box(crop_settings, *full_bg.size)
+                full_bg = crop_reference(full_bg, ref_box, bg_hex)
+            references[cache_key] = pil_to_b64_png(full_bg)
+        reference = references[cache_key]
+        if crop_settings:
+            box = compute_crop_box(crop_settings, tw, th)
+            aspect = "1:1"
+        else:
+            box = None
+            w, h = st["width"], st["height"]
+            aspect = "9:16" if h > w * 1.4 else ("16:9" if w > h * 1.4 else "1:1")
+
+    task = layer.get("part_task", "")
+    if blend == "multiply":
+        prompt = TEMPLATE_MULTIPLY.format(task=task)
+    elif blend in ("add", "screen"):
+        prompt = TEMPLATE_ADD.format(task=task)
+    else:
+        prompt = TEMPLATE_NORMAL.format(task=task, bg_hex=bg_hex, inpaint=layer.get("inpaint_instruction", ""))
+    api_size = choose_api_image_size(box[2] if box else max(tw, th), resolution, blend, smart_res)
+    return reference, prompt, aspect, api_size, box, tw, th, blend, bg_hex
+
+
+def generate_layer_image(st, layer, body, batch=None):
+    resolution = body.get("resolution") or st.get("resolution", "orig")
+    smart_res = body.get("smart_res", st.get("smart_res", True))
+    with PROJECT_LOCK:
+        if batch and batch.stop_event.is_set():
+            return None
+        reference, prompt, aspect, api_size, box, tw, th, blend, bg_hex = prepare_part_reference(
+            st, layer, resolution, smart_res, batch.references if batch else {},
+        )
+    if batch and not acquire_batch_send_slot(batch.stop_event, batch.requests_per_minute):
+        return None
+    image = call_gemini_image(
+        body["api_key"], body.get("image_model") or "gemini-nano-banana-3", prompt, reference, aspect,
+        api_size, float(body.get("temperature", 0.25)), attempts=1 if batch else 3, decode=False,
+    )
+    lid = layer["id"]
+    with image, PROJECT_LOCK:
+        with image.convert("RGB") as rgb:
+            output = process_generated_to_canvas(rgb, tw, th, box, blend, bg_hex)
+            with output, tempfile.TemporaryDirectory(prefix=".generate-", dir=PROJ_DIR) as scratch:
+                raw = Path(scratch) / "raw.png"
+                part = Path(scratch) / "part.png"
+                rgb.save(raw)
+                output.save(part)
+                raw.replace(Path(RAW_OUT_DIR) / f"{lid}.png")
+                part.replace(Path(PARTS_OUT_DIR) / f"{lid}.png")
+    return {"ok": True, "id": lid, "size": [tw, th], "api_size": api_size}
+
+
+def batch_send_delay(now, limit):
+    while BATCH_SEND_TIMES and now - BATCH_SEND_TIMES[0] >= 60:
+        BATCH_SEND_TIMES.popleft()
+    index = len(BATCH_SEND_TIMES) - limit
+    return 60 - (now - BATCH_SEND_TIMES[index]) if index >= 0 else 0
+
+
+def acquire_batch_send_slot(stop_event, limit):
+    while not stop_event.is_set():
+        with BATCH_RATE_LOCK:
+            if stop_event.is_set():
+                return False
+            now = time.monotonic()
+            delay = batch_send_delay(now, limit)
+            if delay == 0:
+                BATCH_SEND_TIMES.append(now)
+                return True
+        stop_event.wait(delay)
+    return False
+
+
+class GenerationBatch:
+    def __init__(self, total, parallel):
+        self.id = uuid4().hex
+        self.total = total
+        self.parallel = min(total, parallel)
+        self.requests_per_minute = max(BASE_BATCH_REQUESTS_PER_MINUTE, parallel)
+        self.completed = []
+        self.active = 0
+        self.running = True
+        self.stop_event = threading.Event()
+        self.error = None
+        self.references = {}
+
+    def snapshot(self):
+        with BATCH_RATE_LOCK:
+            next_send_in = (
+                math.ceil(batch_send_delay(time.monotonic(), self.requests_per_minute)) if self.running else 0
+            )
+        return {
+            "id": self.id, "total": self.total, "parallel": self.parallel, "completed": list(self.completed),
+            "active": self.active, "running": self.running, "stopping": self.stop_event.is_set(),
+            "error": self.error, "next_send_in": next_send_in,
+        }
+
+    def run(self, st, layers, body):
+        pending = iter(layers)
+
+        def worker():
+            while True:
+                with PROJECT_LOCK:
+                    if self.stop_event.is_set():
+                        return
+                    layer = next(pending, None)
+                    if layer is None:
+                        return
+                    self.active += 1
+                try:
+                    result = generate_layer_image(st, layer, body, self)
+                    if result:
+                        with PROJECT_LOCK:
+                            self.completed.append(layer["id"])
+                except Exception as exc:
+                    self.stop_event.set()
+                    with PROJECT_LOCK:
+                        if self.error is None:
+                            reason = str(exc) if isinstance(exc, GeminiError) else "画像の生成または保存に失敗しました"
+                            self.error = f'{layer["name_jp"]} — {reason}'
+                finally:
+                    with PROJECT_LOCK:
+                        self.active -= 1
+
+        try:
+            with ThreadPoolExecutor(max_workers=self.parallel) as pool:
+                for _ in range(self.parallel):
+                    pool.submit(worker)
+        except RuntimeError:
+            with PROJECT_LOCK:
+                if self.error is None:
+                    self.error = "一括生成の処理を開始できませんでした"
+                self.stop_event.set()
+        finally:
+            with PROJECT_LOCK:
+                self.references.clear()
+                self.running = False
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass  # Keep console clean
@@ -1014,6 +1194,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/" or path == "/index.html":
             with open(os.path.join(GUI_DIR, "index.html"), "rb") as f:
                 self.send_bytes(f.read(), "text/html; charset=utf-8")
+            return
+
+        if path == "/api/batch/status":
+            self.send_json({"batch": CURRENT_BATCH.snapshot() if CURRENT_BATCH else None})
             return
 
         if path == "/api/state":
@@ -1151,15 +1335,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        if self.allow_local_request():
-            with PROJECT_LOCK:
-                self.handle_post()
+        if not self.allow_local_request():
+            return
+        path = urlparse(self.path).path
+        if path == "/api/batch/stop":
+            self.handle_batch_stop()
+            return
+        with PROJECT_LOCK:
+            self.handle_post(path)
 
-    def handle_post(self):
-        parsed = urlparse(self.path)
-        path = parsed.path
+    def handle_batch_stop(self):
+        try:
+            body = self.read_json_body()
+        except ValueError:
+            self.send_json({"ok": False, "error": "停止リクエストが無効です"}, 400)
+            return
+        batch = CURRENT_BATCH
+        if isinstance(body, dict) and batch and batch.id == body.get("id"):
+            batch.stop_event.set()
+            self.send_json({"ok": True})
+        else:
+            self.send_json({"ok": False, "error": "対象の一括生成が見つかりません"}, 404)
+
+    def handle_post(self, path):
+        global CURRENT_BATCH
 
         try:
+            if CURRENT_BATCH and CURRENT_BATCH.running and path != "/api/composite":
+                if path != "/api/project/import_zip":
+                    self.read_json_body()
+                self.send_json({"ok": False, "error": "一括生成が終了してから操作してください"}, 409)
+                return
+
             if path == "/api/project/import_zip":
                 raw_length = self.headers.get("Content-Length", "")
                 if not raw_length.isdecimal() or len(raw_length) > 10 or int(raw_length) == 0:
@@ -1183,6 +1390,32 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/generate_part", "/api/split_part", "/api/clear_part_image", "/api/upload_part_image"):
                 if not valid_image_id(body.get("id")):
                     raise InvalidProject("レイヤーIDが無効です")
+
+            if path == "/api/batch/start":
+                api_key = body.get("api_key") or os.environ.get("GEMINI_API_KEY", "")
+                parallel = body.get("parallel")
+                if not api_key:
+                    raise InvalidProject("Gemini APIキーを入力してください")
+                if type(parallel) is not int or not 1 <= parallel <= MAX_BATCH_PARALLEL:
+                    raise InvalidProject(f"同時送信数は1〜{MAX_BATCH_PARALLEL}件にしてください")
+                st = load_state()
+                if not st.get("source_exists") or not os.path.isfile(os.path.join(PROJ_DIR, "source.png")):
+                    raise InvalidProject("先にイラストをアップロードしてください")
+                layers = [
+                    layer for layer in st["layers"]
+                    if not os.path.isfile(os.path.join(PARTS_OUT_DIR, f"{layer['id']}.png"))
+                ]
+                if not layers:
+                    raise InvalidProject("未生成のパーツはありません")
+                batch = GenerationBatch(len(layers), parallel)
+                # The key stays in this thread's arguments. It never enters the batch status.
+                worker = threading.Thread(
+                    target=batch.run, args=(st, layers, {**body, "api_key": api_key}), daemon=True,
+                )
+                worker.start()
+                CURRENT_BATCH = batch
+                self.send_json({"batch": batch.snapshot()}, 202)
+                return
 
             if path == "/api/project/new":
                 clear_working_project()
@@ -1468,66 +1701,17 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/generate_part":
                 api_key = body.get("api_key") or os.environ.get("GEMINI_API_KEY", "")
-                image_model = body.get("image_model") or "gemini-nano-banana-3"
-                temperature = float(body.get("temperature", 0.25))
-                lid = body["id"]
                 if not api_key:
-                    self.send_json({"ok": False, "error": "Gemini APIキーを入力してください"}, 400)
-                    return
-
+                    raise InvalidProject("Gemini APIキーを入力してください")
                 st = load_state()
-                layer = next((l for l in st["layers"] if l["id"] == lid), None)
+                layer = next((layer for layer in st["layers"] if layer["id"] == body["id"]), None)
                 if not layer:
                     self.send_json({"ok": False, "error": "レイヤーが見つかりません"}, 404)
                     return
-
-                full_bg, crops = build_bg_and_crops(st)
-                resolution = body.get("resolution") or st.get("resolution", "orig")
-                smart_res = body.get("smart_res", st.get("smart_res", True))
-                tw, th = get_target_canvas_size(st, resolution)
-                w, h = st["width"], st["height"]
-                bg_hex = st.get("chroma_key_hex", "#00FF00")
-                crop_key = layer.get("crop_source", "full_body")
-                blend = layer.get("blend_mode", "normal")
-
-                source_part_id = layer.get("source_part_id")
-                parent_part_path = os.path.join(PARTS_OUT_DIR, f"{source_part_id}.png") if source_part_id else ""
-
-                if source_part_id and os.path.exists(parent_part_path):
-                    ref_img, box = make_part_square_ref(parent_part_path, tw, th, bg_hex)
-                    target_long = box[2]
-                    aspect = "1:1"
-                elif crop_key in crops:
-                    ref_img, _ = crops[crop_key]
-                    box = compute_crop_box(st["recommended_crops"][crop_key], tw, th)
-                    target_long = box[2]
-                    aspect = "1:1"
-                else:
-                    ref_img, box = full_bg, None
-                    target_long = max(tw, th)
-                    aspect = "9:16" if h > w * 1.4 else ("16:9" if w > h * 1.4 else "1:1")
-
-                api_size = choose_api_image_size(target_long, resolution, blend, smart_res)
-                print(f"[GEN] {lid} ({layer['name_jp']}) crop={crop_key} target={target_long}px -> api_size={api_size}", flush=True)
-
-                if blend == "multiply":
-                    prompt = TEMPLATE_MULTIPLY.format(task=layer.get("part_task", ""))
-                elif blend in ("add", "screen"):
-                    prompt = TEMPLATE_ADD.format(task=layer.get("part_task", ""))
-                else:
-                    prompt = TEMPLATE_NORMAL.format(
-                        task=layer.get("part_task", ""),
-                        bg_hex=bg_hex,
-                        inpaint=layer.get("inpaint_instruction", ""),
-                    )
-                gen_rgb = call_gemini_image(
-                    api_key, image_model, prompt, ref_img, aspect, api_size, temperature=temperature,
-                )
-
-                gen_rgb.save(os.path.join(RAW_OUT_DIR, f"{lid}.png"))
-                out_rgba = process_generated_to_canvas(gen_rgb, tw, th, box, blend, bg_hex)
-                out_rgba.save(os.path.join(PARTS_OUT_DIR, f"{lid}.png"))
-                self.send_json({"ok": True, "id": lid, "size": [tw, th], "api_size": api_size})
+                if not st.get("source_exists") or not os.path.isfile(os.path.join(PROJ_DIR, "source.png")):
+                    raise InvalidProject("先にイラストをアップロードしてください")
+                result = generate_layer_image(st, layer, {**body, "api_key": api_key})
+                self.send_json(result)
                 return
 
             if path == "/api/split_part":
@@ -1733,6 +1917,9 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nサーバーを終了しました。")
+    finally:
+        if CURRENT_BATCH and CURRENT_BATCH.running:
+            CURRENT_BATCH.stop_event.set()
 
 
 if __name__ == "__main__":

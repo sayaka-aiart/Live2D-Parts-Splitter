@@ -18,7 +18,7 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
   - Also includes a one-click 43-layer universal preset and manual layer add / reorder / delete
 - **High-Res Smart Generation (`gemini-nano-banana-3`)**
   - Supports `Original / 2K / 4K / 8K` output resolutions; Smart Resolution mode automatically generates small parts and soft shadows at `1K` to save API cost and time (toggleable)
-  - Supports batch generation of ungenerated parts (with stop control), single-part regeneration, and image clearing
+  - Generates missing parts with 1–70 concurrent requests (50 by default). The limit is 50 requests per minute and increases to match concurrency settings above 50. Supports stopping a batch, regenerating individual parts, and clearing images
   - Stops generation and displays the reason when Gemini reports a safety block
 - **Auto-Fit 1:1 Zoom Crops & Manual Adjustment**
   - Automatically calculates 4 square crop regions (`face_zoom`, `head_crop`, `upper_crop`, `lower_crop`) from the character's alpha bounding box
