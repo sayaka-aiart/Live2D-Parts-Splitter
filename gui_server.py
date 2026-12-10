@@ -1140,7 +1140,7 @@ def decode_data_url(data_url: str) -> bytes:
     return base64.b64decode(data_url)
 
 
-# Fast in-memory preview cache: {(id, mtime, pw, ph): np.ndarray(ph, pw, 4)}
+# Latest preview pixels per layer, keyed by file version, canvas size and transform.
 PREVIEW_CACHE = {}
 PREVIEW_MAX_H = 960
 
@@ -1151,49 +1151,71 @@ def load_layer_items_bottom_to_top(st, target_w=None, target_h=None, use_preview
     sx = w / max(1, st["width"])
     sy = h / max(1, st["height"])
     items = []
+    resample = Image.Resampling.BILINEAR if use_preview_cache else Image.Resampling.LANCZOS
+    if use_preview_cache:
+        for removed_id in PREVIEW_CACHE.keys() - {layer["id"] for layer in st["layers"]}:
+            PREVIEW_CACHE.pop(removed_id)
     for layer in reversed(st["layers"]):
         if use_preview_cache and not bool(layer.get("visible", True)):
             continue
-        p = os.path.join(PARTS_OUT_DIR, f"{layer['id']}.png")
+        lid = layer["id"]
+        path = os.path.join(PARTS_OUT_DIR, f"{lid}.png")
         rgba = None
-        if os.path.exists(p):
-            mtime = os.path.getmtime(p)
-            cache_key = (layer["id"], mtime, w, h)
-            if use_preview_cache and cache_key in PREVIEW_CACHE:
-                img = Image.fromarray(PREVIEW_CACHE[cache_key], "RGBA")
-            else:
-                img = Image.open(p).convert("RGBA")
-                if img.size != (w, h):
-                    img = img.resize((w, h), Image.Resampling.BILINEAR if use_preview_cache else Image.Resampling.LANCZOS)
-                if use_preview_cache:
-                    PREVIEW_CACHE[cache_key] = np.array(img)
+        bounds = None
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            if use_preview_cache:
+                PREVIEW_CACHE.pop(lid, None)
+        else:
             ox = int(round(float(layer.get("offset_x", 0)) * sx))
             oy = int(round(float(layer.get("offset_y", 0)) * sy))
             sc = float(layer.get("scale", 1.0))
-            if ox != 0 or oy != 0 or abs(sc - 1.0) > 1e-3:
-                arr = np.array(img)
-                ys, xs = np.where(arr[:, :, 3] > 5)
-                if len(xs) > 0:
-                    cx, cy = float(xs.mean()), float(ys.mean())
-                    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-                    if abs(sc - 1.0) > 1e-3:
-                        nw, nh = max(1, int(round(w * sc))), max(1, int(round(h * sc)))
-                        scaled = img.resize((nw, nh), Image.Resampling.BILINEAR if use_preview_cache else Image.Resampling.LANCZOS)
-                        px = int(round(cx - cx * sc + ox))
-                        py = int(round(cy - cy * sc + oy))
-                        canvas.paste(scaled, (px, py))
-                    else:
-                        canvas.paste(img, (ox, oy))
-                    img = canvas
-            rgba = np.array(img)
+            cache_key = (info.st_mtime_ns, info.st_ctime_ns, info.st_size, w, h, ox, oy, sc)
+            cached = PREVIEW_CACHE.get(lid) if use_preview_cache else None
+            if cached is not None and cached[0] == cache_key:
+                _, rgba, bounds = cached
+            else:
+                img = load_layer_canvas(path, (w, h), ox, oy, sc, resample)
+                if use_preview_cache:
+                    bounds = img.getchannel("A").getbbox()
+                    rgba = np.asarray(img.crop(bounds)) if bounds else None
+                    PREVIEW_CACHE[lid] = (cache_key, rgba, bounds)
+                else:
+                    rgba = np.asarray(img)
         items.append({
             "name": layer["name_jp"],
             "rgba": rgba,
+            "bounds": bounds,
             "blend_mode": layer.get("blend_mode", "normal"),
             "opacity": int(layer.get("opacity", 255)),
             "visible": bool(layer.get("visible", True)),
         })
     return items
+
+
+def load_layer_canvas(path, size, offset_x, offset_y, scale, resample):
+    with Image.open(path) as source:
+        img = source if source.mode == "RGBA" else source.convert("RGBA")
+        if img.size != size:
+            img = img.resize(size, resample)
+        elif img is source:
+            img = img.copy()
+    if offset_x == 0 and offset_y == 0 and abs(scale - 1.0) <= 1e-3:
+        return img
+
+    ys, xs = np.where(np.asarray(img.getchannel("A")) > 5)
+    if not len(xs):
+        return img
+    canvas = Image.new("RGBA", size)
+    if abs(scale - 1.0) > 1e-3:
+        w, h = size
+        img = img.resize((max(1, round(w * scale)), max(1, round(h * scale))), resample)
+        cx, cy = float(xs.mean()), float(ys.mean())
+        offset_x = round(cx - cx * scale + offset_x)
+        offset_y = round(cy - cy * scale + offset_y)
+    canvas.paste(img, (offset_x, offset_y))
+    return canvas
 
 
 def prepare_part_reference(st, layer, resolution, smart_res, references, transparent=False, api_resolution="auto"):
@@ -1588,16 +1610,18 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 tpath = os.path.join(THUMBS_OUT_DIR, f"{lid}.png")
                 if (not os.path.exists(tpath)) or (os.path.getmtime(tpath) < os.path.getmtime(fpath)):
-                    img = Image.open(fpath).convert("RGBA")
-                    arr = np.array(img)
-                    ys, xs = np.where(arr[:, :, 3] > 10)
-                    if len(xs) > 0:
-                        pad = max(8, int(max(ys.max() - ys.min(), xs.max() - xs.min()) * 0.15))
-                        y0, y1 = max(0, int(ys.min()) - pad), min(img.height, int(ys.max()) + pad + 1)
-                        x0, x1 = max(0, int(xs.min()) - pad), min(img.width, int(xs.max()) + pad + 1)
-                        img = img.crop((x0, y0, x1, y1))
-                    img.thumbnail((64, 64), Image.Resampling.LANCZOS)
-                    img.save(tpath, format="PNG")
+                    with Image.open(fpath) as source:
+                        img = source if source.mode == "RGBA" else source.convert("RGBA")
+                        box = img.getchannel("A").point([0] * 11 + [255] * 245).getbbox()
+                        if box:
+                            x0, y0, x1, y1 = box
+                            pad = max(8, int((max(x1 - x0, y1 - y0) - 1) * 0.15))
+                            img = img.crop((
+                                max(0, x0 - pad), max(0, y0 - pad),
+                                min(img.width, x1 + pad), min(img.height, y1 + pad),
+                            ))
+                        img.thumbnail((64, 64), Image.Resampling.LANCZOS)
+                        img.save(tpath, format="PNG")
                 with open(tpath, "rb") as f:
                     self.send_bytes(f.read(), "image/png")
                 return
@@ -2274,7 +2298,7 @@ class Handler(BaseHTTPRequestHandler):
                             out_rgba = canvas
 
                 out_rgba.save(os.path.join(PARTS_OUT_DIR, f"{lid}.png"))
-                PREVIEW_CACHE.clear()
+                PREVIEW_CACHE.pop(lid, None)
                 self.send_json({
                     "ok": True,
                     "id": lid,

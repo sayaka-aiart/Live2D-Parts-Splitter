@@ -534,7 +534,7 @@
       <option value="8K">PSD: 8K</option>
     </select>
     <div class="spacer"></div>
-    <button id="btnRefreshComp" onclick="refreshComposite()">合成更新</button>
+    <button id="btnRefreshComp" onclick="refreshComposite().catch(showPreviewError)">合成更新</button>
     <button id="btnExportPsd" class="success" onclick="exportPsd()">PSD書き出し (.psd)</button>
   </header>
 
@@ -811,8 +811,14 @@ let currentTab = "compare";
 let batchRunning = false;
 let activeBatchId = null;
 let imgVer = Date.now();
+let compositeVer = imgVer;
+let compositePending = false;
+let compositeRefresh = null;
+let layerSave = Promise.resolve();
 const partVers = Object.create(null);
 function getPartVer(id) { return partVers[id] || 1; }
+function thumbUrl(id) { return `/api/image?kind=thumb&id=${encodeURIComponent(id)}&v=${getPartVer(id)}`; }
+function compositeUrl() { return `/api/image?kind=composite&v=${compositeVer}`; }
 
 // Remove the key saved by older versions. The input only keeps it for this page.
 localStorage.removeItem("l2d_api_key");
@@ -839,6 +845,7 @@ function setStatus(msg) {
 }
 
 async function api(url, opts = {}) {
+  if (opts.method === "POST" && url !== "/api/update_state") await layerSave;
   const res = await fetch(url, opts);
   if (!res.ok) {
     let err = `HTTP ${res.status}`;
@@ -849,6 +856,7 @@ async function api(url, opts = {}) {
 }
 
 async function fetchState() {
+  await layerSave;
   state = await api("/api/state");
   document.getElementById("chromaKey").value = state.chroma_key_hex || "#00FF00";
   document.getElementById("resolution").value = state.resolution || "orig";
@@ -916,9 +924,10 @@ function renderLayerList() {
   state.layers.forEach((l, idx) => {
     const div = document.createElement("div");
     div.className = "layer-item" + (l.id === selectedId ? " active" : "");
+    div.dataset.layerId = l.id;
     div.onclick = () => { selectedId = l.id; renderLayerList(); renderInspector(); if (currentTab === "single") renderCanvas(); };
 
-    const thumbSrc = l.has_image ? `/api/image?kind=thumb&id=${encodeURIComponent(l.id)}&v=${getPartVer(l.id)}` : "";
+    const thumbSrc = l.has_image ? thumbUrl(l.id) : "";
     div.innerHTML = `
       <input type="checkbox" ${l.visible !== false ? "checked" : ""} data-action="visibility" title="表示/非表示" />
       ${thumbSrc ? `<img class="thumb" src="${thumbSrc}" />` : `<div class="thumb"></div>`}
@@ -945,6 +954,32 @@ function renderLayerList() {
     });
     el.appendChild(div);
   });
+}
+
+function updatePartImages(ids, hasImage = true) {
+  const changed = new Set(ids);
+  for (const layer of state.layers) {
+    if (!changed.has(layer.id)) continue;
+    layer.has_image = hasImage;
+    partVers[layer.id] = Math.max(Date.now(), getPartVer(layer.id) + 1);
+    const row = document.querySelector(`#layerList [data-layer-id="${CSS.escape(layer.id)}"]`);
+    if (!row) continue;
+    let thumb = row.querySelector(".thumb");
+    const tag = hasImage ? "IMG" : "DIV";
+    if (thumb.tagName !== tag) {
+      const replacement = document.createElement(tag);
+      replacement.className = "thumb";
+      thumb.replaceWith(replacement);
+      thumb = replacement;
+    }
+    if (hasImage) thumb.src = thumbUrl(layer.id);
+    row.querySelector(".dot").classList.toggle("ok", hasImage);
+    row.querySelector(".dot").classList.toggle("empty", !hasImage);
+  }
+  if (changed.has(selectedId)) {
+    document.getElementById("btnGenOne").textContent = hasImage ? "↻ このパーツを再生成" : "このパーツをAPI生成";
+    if (currentTab === "single") renderCanvas();
+  }
 }
 
 function escapeHtml(s) {
@@ -979,11 +1014,15 @@ function renderInspector() {
 }
 
 async function persistLayers(andComposite = false) {
-  await api("/api/update_state", {
+  const body = JSON.stringify({ layers: state.layers, chroma_key_hex: state.chroma_key_hex });
+  const save = layerSave.then(() => api("/api/update_state", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ layers: state.layers, chroma_key_hex: state.chroma_key_hex }),
-  });
+    body,
+  }));
+  // Persist rapid clicks in the order they were made.
+  layerSave = save.catch(() => {});
+  await save;
   if (andComposite) await refreshComposite();
 }
 
@@ -1042,8 +1081,8 @@ async function splitSelectedPart(autoGenerate) {
     });
     document.getElementById("splitNames").value = "";
     const createdIds = res.created_ids || [];
-    await fetchState();
     if (createdIds.length > 0) selectedId = createdIds[0];
+    await fetchState();
 
     if (autoGenerate && createdIds.length > 0) {
       for (let i = 0; i < createdIds.length; i++) {
@@ -1058,8 +1097,8 @@ async function splitSelectedPart(autoGenerate) {
             ...imageGenerationOptions(),
           }),
         });
-        partVers[cid] = Date.now();
-        await fetchState();
+        updatePartImages([cid]);
+        refreshComposite().catch(showPreviewError);
       }
       await refreshComposite();
       setStatus(`「${parent.name_jp}」を ${createdIds.length} パーツに分割・生成しました！（元レイヤーは非表示で保護済み）`);
@@ -1076,38 +1115,37 @@ async function splitSelectedPart(autoGenerate) {
 }
 
 async function clearSelectedPartImage() {
-  if (!selectedId) return;
+  const id = selectedId;
+  if (!id) return;
   await api("/api/clear_part_image", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id: selectedId }),
+    body: JSON.stringify({ id }),
   });
-  imgVer = Date.now();
-  await fetchState();
-  await refreshComposite();
+  updatePartImages([id], false);
   setStatus("選択レイヤーの画像をクリアしました。");
+  refreshComposite().catch(showPreviewError);
 }
 
 async function decomposeBackHair() {
-  if (!selectedId) return;
+  const id = selectedId;
+  if (!id) return;
   try {
     showLoading("前髪・横髪を除去した参照画像から後ろ髪を生成中...");
-    const res = await api("/api/decompose_back_hair", {
+    await api("/api/decompose_back_hair", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        id: selectedId,
+        id,
         api_key: document.getElementById("apiKey").value.trim(),
         image_model: document.getElementById("imageModel").value.trim(),
         resolution: document.getElementById("resolution").value,
         smart_res: document.getElementById("smartRes").checked,
       }),
     });
-    partVers[selectedId] = Date.now();
-    imgVer = Date.now();
-    await fetchState();
-    await refreshComposite();
-    setStatus(`前髪抜き参照から後ろ髪を生成しました！`);
+    updatePartImages([id]);
+    setStatus("前髪抜き参照から後ろ髪を生成しました！");
+    refreshComposite().catch(showPreviewError);
   } catch (e) {
     alert("レイヤー分解生成エラー:\n" + e.message);
     setStatus("エラー: " + e.message);
@@ -1120,7 +1158,14 @@ async function toggleVis(id, vis) {
   const l = state.layers.find(x => x.id === id);
   if (!l) return;
   l.visible = vis;
-  await persistLayers(true);
+  try {
+    await persistLayers();
+  } catch (e) {
+    await fetchState().catch(() => {});
+    setStatus("表示の切り替えに失敗しました: " + e.message);
+    return;
+  }
+  await refreshComposite().catch(showPreviewError);
 }
 
 async function moveLayer(idx, dir) {
@@ -1251,14 +1296,14 @@ function renderCanvas() {
       </div>
       <div class="preview-box">
         <div class="preview-label">全レイヤー再合成プレビュー（乗算・加算反映）</div>
-        <img class="checker-img" src="/api/image?kind=composite&v=${imgVer}" onerror="this.style.opacity=0.2" />
+        <img class="checker-img" data-composite-preview src="${compositeUrl()}" onerror="this.style.opacity=0.2" onload="this.style.opacity=''" />
       </div>
     `;
   } else if (currentTab === "composite") {
     area.innerHTML = `
       <div class="preview-box">
         <div class="preview-label">全レイヤー再合成プレビュー</div>
-        <img class="checker-img" src="/api/image?kind=composite&v=${imgVer}" />
+        <img class="checker-img" data-composite-preview src="${compositeUrl()}" />
       </div>
     `;
   } else if (currentTab === "single") {
@@ -1358,7 +1403,8 @@ async function handleSourceFile(file) {
 }
 
 async function handlePartFile(file) {
-  if (!file || !selectedId) return;
+  const id = selectedId;
+  if (!file || !id) return;
   try {
     setStatus("パーツ画像を反映中...");
     const data_url = await readAsDataURL(file);
@@ -1366,16 +1412,14 @@ async function handlePartFile(file) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        id: selectedId,
+        id,
         data_url,
         auto_key: document.getElementById("chkAutoKey").checked,
       }),
     });
-    partVers[selectedId] = Date.now();
-    imgVer = Date.now();
-    await fetchState();
-    await refreshComposite();
+    updatePartImages([id]);
     setStatus("パーツ画像を反映しました。");
+    refreshComposite().catch(showPreviewError);
   } catch (e) {
     alert("反映エラー: " + e.message);
     setStatus("エラー: " + e.message);
@@ -1477,8 +1521,8 @@ async function runAiPlan() {
 }
 
 async function generateSelectedPart() {
-  if (!selectedId) return;
   const l = state.layers.find(x => x.id === selectedId);
+  if (!l) return;
   showLoading(`パーツ生成中: ${l.name_jp}`);
   try {
     setStatus(`生成中: ${l.name_jp} ...`);
@@ -1486,15 +1530,13 @@ async function generateSelectedPart() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        id: selectedId,
+        id: l.id,
         ...imageGenerationOptions(),
       }),
     });
-    partVers[selectedId] = Date.now();
-    imgVer = Date.now();
-    await fetchState();
-    await refreshComposite();
+    updatePartImages([l.id]);
     setStatus(`生成完了: ${l.name_jp}`);
+    refreshComposite().catch(showPreviewError);
   } catch (e) {
     alert("生成エラー:\n" + e.message);
     setStatus("エラー: " + e.message);
@@ -1548,16 +1590,10 @@ async function watchBatch(batch) {
     const percent = Math.round(100 * done / batch.total);
     bar.style.width = percent + "%";
     wrap.setAttribute("aria-valuenow", percent);
-    for (const id of batch.completed.slice(displayed)) {
-      partVers[id] = Date.now();
-      const layer = state.layers.find(item => item.id === id);
-      if (layer) layer.has_image = true;
-    }
     if (done !== displayed) {
+      updatePartImages(batch.completed.slice(displayed));
       displayed = done;
-      renderLayerList();
-      renderInspector();
-      if (currentTab === "single") renderCanvas();
+      if (batch.running) refreshComposite().catch(showPreviewError);
     }
     stop.disabled = !batch.running || batch.stopping;
     if (!batch.running) {
@@ -1565,7 +1601,6 @@ async function watchBatch(batch) {
         : batch.stopping ? "一括生成を停止しました" : "一括生成が完了しました";
       const summary = status + " (" + done + "/" + batch.total + " 件完了)";
       try {
-        await fetchState();
         if (done > 0) await refreshComposite();
         setStatus(summary);
       } catch (e) {
@@ -1626,13 +1661,37 @@ function copyPrompt() {
 
 async function refreshComposite() {
   if (!state.source_exists) return;
-  await api("/api/composite", { method: "POST", body: "{}" });
-  imgVer = Date.now();
-  renderCanvas();
+  compositePending = true;
+  if (!compositeRefresh) {
+    compositeRefresh = (async () => {
+      try {
+        while (compositePending && state.source_exists) {
+          compositePending = false;
+          try {
+            await api("/api/composite", { method: "POST", body: "{}" });
+          } catch (e) {
+            if (compositePending) continue;
+            throw e;
+          }
+          compositeVer = Math.max(Date.now(), compositeVer + 1);
+          const img = document.querySelector("#canvasArea [data-composite-preview]");
+          if (img) img.src = compositeUrl();
+        }
+      } finally {
+        compositeRefresh = null;
+      }
+    })();
+  }
+  return compositeRefresh;
+}
+
+function showPreviewError(error) {
+  setStatus("プレビューの更新に失敗しました: " + error.message);
 }
 
 async function exportPsd() {
   try {
+    await layerSave;
     const resVal = document.getElementById("resolution").value;
     setStatus(`PSDファイル (${resVal === "orig" ? "元サイズ" : resVal}) を書き出し中...`);
     const res = await fetch("/api/export_psd", {
@@ -1687,6 +1746,7 @@ function resetClientCaches() {
   selectedId = null;
   for (const k of Object.keys(partVers)) delete partVers[k];
   imgVer = Date.now();
+  compositeVer = Math.max(imgVer, compositeVer + 1);
 }
 
 async function newProject() {
@@ -1759,6 +1819,7 @@ async function submitSaveProject() {
   }
   try {
     showLoading(`「${name}」を保存中...`);
+    await layerSave;
     let res = await fetch("/api/project/save", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1881,7 +1942,8 @@ async function deleteProject(pid, name) {
   }
 }
 
-function exportProjectZip() {
+async function exportProjectZip() {
+  await layerSave;
   setStatus("プロジェクトZIPを書き出し中...");
   const a = document.createElement("a");
   a.href = `/api/project/export_zip?v=${Date.now()}`;
@@ -1901,6 +1963,7 @@ async function importProjectZip(file) {
   try {
     closeLoadModal();
     showLoading(`ZIPプロジェクトを読み込み中: ${file.name}`);
+    await layerSave;
     const res = await fetch("/api/project/import_zip", {
       method: "POST",
       headers: { "Content-Type": "application/zip" },

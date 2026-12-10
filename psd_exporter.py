@@ -86,7 +86,7 @@ def black_bg_highlight_to_rgba(rgb: np.ndarray) -> np.ndarray:
 def composite_layers_rgba(layers_bottom_to_top, width: int, height: int) -> Image.Image:
     """
     normal / multiply / add / screen ブレンドモードを考慮してプレビュー画像を合成する。
-    layers_bottom_to_top: list of dicts {rgba: np.ndarray(H,W,4), blend_mode: str, visible: bool, opacity: int}
+    Each layer may supply bounds (left, top, right, bottom) when rgba is already cropped.
     """
     dst_rgb = np.zeros((height, width, 3), dtype=np.float32)
     dst_a = np.zeros((height, width, 1), dtype=np.float32)
@@ -100,15 +100,17 @@ def composite_layers_rgba(layers_bottom_to_top, width: int, height: int) -> Imag
         blend = item.get("blend_mode", "normal")
         op = float(item.get("opacity", 255)) / 255.0
 
-        # Tight bounding box optimization (10x-20x faster for small parts)
-        alpha_ch = rgba[:, :, 3]
-        ys, xs = np.where(alpha_ch > 0)
-        if len(xs) == 0:
-            continue
-        y0, y1 = int(ys.min()), int(ys.max()) + 1
-        x0, x1 = int(xs.min()), int(xs.max()) + 1
-
-        sub_rgba = rgba[y0:y1, x0:x1]
+        bounds = item.get("bounds")
+        if bounds is None:
+            ys, xs = np.where(rgba[:, :, 3] > 0)
+            if not len(xs):
+                continue
+            y0, y1 = int(ys.min()), int(ys.max()) + 1
+            x0, x1 = int(xs.min()), int(xs.max()) + 1
+            sub_rgba = rgba[y0:y1, x0:x1]
+        else:
+            x0, y0, x1, y1 = bounds
+            sub_rgba = rgba
         sub_dst_rgb = dst_rgb[y0:y1, x0:x1]
         sub_dst_a = dst_a[y0:y1, x0:x1]
 
