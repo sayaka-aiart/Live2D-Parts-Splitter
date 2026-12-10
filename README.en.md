@@ -18,7 +18,7 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
   - Also includes a one-click 43-layer universal preset and manual layer add / reorder / delete
 - **High-Res Smart Generation (`gemini-nano-banana-3`)**
   - Supports `Original / 2K / 4K / 8K` output resolutions; Smart Resolution mode automatically generates small parts and soft shadows at `1K` to save API cost and time (toggleable)
-  - Generates missing parts with 1–70 concurrent requests (50 by default). The limit is 50 requests per minute and increases to match concurrency settings above 50. Supports stopping a batch, regenerating individual parts, and clearing images
+  - Supports [parallel batch generation of missing parts](#batch-generate-missing-parts), individual regeneration, and image clearing
   - Stops generation and displays the reason when Gemini reports a safety block
 - **Auto-Fit 1:1 Zoom Crops & Manual Adjustment**
   - Automatically calculates 4 square crop regions (`face_zoom`, `head_crop`, `upper_crop`, `lower_crop`) from the character's alpha bounding box
@@ -44,6 +44,16 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
 3. Enter your Gemini API key in the top bar. The page keeps the key until it closes or reloads. Leave the field blank to use the `GEMINI_API_KEY` environment variable instead.
 
 Project ZIPs contain the source illustration, part images, and layer settings. The app validates the archive and its images before replacing the current project. The ZIP limit is 512 MiB compressed and 1 GiB uncompressed.
+
+### Batch generate missing parts
+
+1. Load the source illustration and set up the layers with AI planning, the preset, or manual layer creation.
+2. Set **Concurrent requests** (同時送信数) to a value from 1 to 70. The default is 50.
+3. Click **Generate missing parts** (未生成を一括生成). Layers with an image are skipped.
+
+The batch limit is 50 requests per minute. A concurrency setting of 51 or higher raises the per-minute limit to that value.
+
+Clicking **Stop** (停止), receiving a Gemini safety block, or hitting a rate limit stops new requests. The app waits for requests already sent and saves any images they finish. To resume afterward, click **Generate missing parts** again.
 
 ## File Structure
 - `gui_server.py` — Local HTTP server, Gemini REST API integration, project management, and crop engine
