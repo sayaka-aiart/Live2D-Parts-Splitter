@@ -25,13 +25,14 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
   - Automatically calculates 4 square crop regions (`face_zoom`, `head_crop`, `upper_crop`, `lower_crop`) from the character's alpha bounding box
   - Supports square crop sizes larger than image width (up to 250%) with automatic chroma-key side padding, guaranteeing generous upper/lower body overlap and zero feet/waist cutoff even on tall standing illustrations with exact 1:1 pixel alignment
   - Fine-tune X / Y / Size (%) directly in the **1:1 Zoom Crops** tab, with one-click **Align to Bottom** (`lower_crop`) and **Auto-Fit from Character** buttons
+  - Use [per-part crops](#generate-small-parts-with-local-crops) to generate small details such as eyebrows and hairpins from a closer view with padding
 - **Recursive Sub-Part Splitting**
   - Split any already-generated part into 2–5 finer sub-parts via AI suggestion or custom names (the original parent layer is hidden and preserved non-destructively)
   - [Split and auto-generate](#split-and-generate-sub-parts-in-parallel) generates the newly created sub-parts in parallel
 - **Manual Workflow Support**
   - Copy ready-to-use prompts for Google AI Studio and drag-and-drop manually generated PNGs into any layer (with automatic chroma-key / white-bg shadow / black-bg highlight transparency conversion)
 - **Fast Preview & PSD Export**
-  - Four preview tabs (Original vs. Composite, Composite Only, Selected Layer with auto-zoom toggle, and 1:1 Zoom Crops) plus a 50%–300% zoom slider
+  - Five preview tabs (Original vs. Composite, Composite Only, Selected Layer with auto-zoom toggle, 1:1 Zoom Crops, and Per-Part Crop) plus a 50%–300% zoom slider
   - Per-layer opacity, X/Y offset, and scale adjustments (applied to both preview and PSD), with one-click `.psd` export compatible with Photoshop, CLIP STUDIO PAINT, and Live2D Cubism
 
 ## Quick Start (Windows)
@@ -62,6 +63,14 @@ Clicking **Stop** (停止), receiving a Gemini safety block, or hitting a rate l
 ### Reorder layers
 
 Drag the **⠿** handle at the left of a layer row and drop it where the purple line appears. Layers higher in the list appear in front. The app saves the new order and applies it to the composite preview and PSD export. You can also use **▲ / ▼** to move a layer one row at a time.
+
+### Generate small parts with local crops
+
+1. Select a normal layer and open **Per-Part Crop** (パーツ別クロップ). If AI planning found a small part's bounds, a box appears on the original image. Drag around the part to set or adjust its bounds manually.
+2. Under **Generation reference** (生成時の参照), choose **Per-Part Crop** (パーツ別クロップ) for distinctive details such as hairpins. Choose **Per-Part Crop + Full Reference** (パーツ別クロップ＋全体参照) when context helps, such as for an eyebrow partially covered by bangs. Choose **Use Input Crop Setting** (入力クロップ設定を使用) to go back to the broader crop.
+3. Generate with Nano Banana 3 and **Transparent PNG** enabled. With **Smart Res** (節約) and **Auto** API size, the app selects the generation size from the padded crop's dimensions on the PSD canvas. It places the result back at the original position.
+
+The **Per-Part Crop** checkbox (パーツ別クロップ) is on by default. Turn it off to use the existing input crops for both individual and batch generation. Turn it back on to use each layer's saved bounds and reference settings.
 
 ### Split and generate sub-parts in parallel
 

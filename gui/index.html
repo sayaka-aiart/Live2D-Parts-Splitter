@@ -330,6 +330,17 @@
     background-color: #181c26;
     object-fit: contain;
   }
+  .part-crop-editor { display: flex; align-items: flex-start; gap: 18px; margin: auto; }
+  .part-crop-source { position: relative; touch-action: none; cursor: crosshair; user-select: none; }
+  .part-crop-source img { display: block; border: 0; }
+  .part-crop-frame {
+    position: absolute;
+    border: 1px solid #71ecff;
+    box-shadow: 0 0 0 1px #161925;
+    background: rgba(113, 236, 255, 0.12);
+    pointer-events: none;
+  }
+  .part-crop-options { width: min(26vw, 265px); flex-shrink: 0; display: grid; gap: 10px; }
 
   .right-panel {
     width: 340px;
@@ -622,10 +633,13 @@
             <input id="nativeAlpha" type="checkbox" checked onchange="saveResolution()" /> 透過PNG
           </label>
         </div>
-        <div class="btn-row">
+        <div class="btn-row" style="align-items:center;">
           <label for="batchParallel" style="font-size:11px;">同時送信数</label>
           <input id="batchParallel" type="number" value="50" min="1" max="70" step="1" required
                  style="width:68px;padding:2px 6px;" title="1〜70件。毎分50件まで。51件以上に設定した場合は、毎分その設定件数まで送信します。" />
+          <label data-batch-lock style="font-size:11px;white-space:nowrap;" title="オフにすると従来の入力クロップで生成します">
+            <input id="usePartCrops" type="checkbox" checked onchange="saveResolution()" /> パーツ別クロップ
+          </label>
         </div>
         <div class="btn-row">
           <button id="btnBatch" class="primary sm" onclick="batchGenerate()">未生成を一括生成</button>
@@ -652,6 +666,7 @@
         <div class="tab" data-tab="composite" onclick="setTab('composite')">合成プレビュー単体</div>
         <div class="tab" data-tab="single" onclick="setTab('single')">選択レイヤー単体</div>
         <div class="tab" data-tab="crops" onclick="setTab('crops')">1:1 拡大クロップ確認</div>
+        <div class="tab" data-tab="part-crop" onclick="setTab('part-crop')">パーツ別クロップ</div>
         <div class="spacer"></div>
         <label id="singleZoomWrap" style="display:none;font-size:11px;align-items:center;gap:6px;cursor:pointer;">
           <input id="chkPartAutoZoom" type="checkbox" checked onchange="renderCanvas()" />
@@ -713,6 +728,7 @@
             <option value="4K">4K</option>
             <option value="8K">8K</option>
           </select>
+          <button class="sm" onclick="setTab('part-crop')">パーツ別クロップを確認・編集</button>
         </div>
         <div class="field">
           <label>不透明度: <span id="edOpVal">255</span></label>
@@ -900,6 +916,7 @@ async function fetchState() {
   document.getElementById("apiResolution").value = state.api_resolution || "auto";
   document.getElementById("smartRes").checked = state.smart_res !== false;
   document.getElementById("nativeAlpha").checked = state.native_alpha !== false;
+  document.getElementById("usePartCrops").checked = state.use_part_crops !== false;
   document.getElementById("btnImportWs").style.display = state.has_workspace_parts ? "inline-block" : "none";
   document.getElementById("btnRestoreOrig").style.display = (state.is_apose && state.has_orig_backup) ? "inline-block" : "none";
   document.getElementById("btnApose").textContent = state.is_apose ? "Aポーズを再生成" : "Aポーズに変換 (Live2D用)";
@@ -938,17 +955,21 @@ function imageGenerationOptions() {
     api_resolution: document.getElementById("apiResolution").value,
     smart_res: document.getElementById("smartRes").checked,
     native_alpha: document.getElementById("nativeAlpha").checked,
+    use_part_crops: document.getElementById("usePartCrops").checked,
   };
 }
 
 async function saveResolution() {
-  const { resolution, api_resolution, smart_res, native_alpha } = imageGenerationOptions();
-  await api("/api/update_state", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ resolution, api_resolution, smart_res, native_alpha }),
-  });
-  Object.assign(state, { resolution, api_resolution, smart_res, native_alpha });
+  const { resolution, api_resolution, smart_res, native_alpha, use_part_crops } = imageGenerationOptions();
+  const settings = { resolution, api_resolution, smart_res, native_alpha, use_part_crops };
+  try {
+    await persistState(settings);
+  } catch (e) {
+    await fetchState().catch(() => {});
+    setStatus("生成設定の保存に失敗しました: " + e.message);
+    return;
+  }
+  Object.assign(state, settings);
   updateDimLabel();
   setStatus("生成とPSDの設定を更新しました");
 }
@@ -962,7 +983,12 @@ function renderLayerList() {
     const div = document.createElement("div");
     div.className = "layer-item" + (l.id === selectedId ? " active" : "");
     div.dataset.layerId = l.id;
-    div.onclick = () => { selectedId = l.id; renderLayerList(); renderInspector(); if (currentTab === "single") renderCanvas(); };
+    div.onclick = () => {
+      selectedId = l.id;
+      renderLayerList();
+      renderInspector();
+      if (currentTab === "single" || currentTab === "part-crop") renderCanvas();
+    };
 
     const thumbSrc = l.has_image ? thumbUrl(l.id) : "";
     div.innerHTML = `
@@ -1054,8 +1080,8 @@ function renderInspector() {
   document.getElementById("btnDecompBackHair").style.display = isBackHair ? "inline-block" : "none";
 }
 
-async function persistLayers(andComposite = false) {
-  const body = JSON.stringify({ layers: state.layers, chroma_key_hex: state.chroma_key_hex });
+function persistState(settings) {
+  const body = JSON.stringify(settings);
   const save = layerSave.then(() => api("/api/update_state", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1063,7 +1089,11 @@ async function persistLayers(andComposite = false) {
   }));
   // Persist rapid clicks in the order they were made.
   layerSave = save.catch(() => {});
-  await save;
+  return save;
+}
+
+async function persistLayers(andComposite = false) {
+  await persistState({ layers: state.layers, chroma_key_hex: state.chroma_key_hex });
   if (andComposite) await refreshComposite();
 }
 
@@ -1081,6 +1111,7 @@ async function commitLayerEdit() {
   l.offset_y = parseFloat(document.getElementById("edOffY").value) || 0;
   l.scale = (parseFloat(document.getElementById("edScale").value) || 100) / 100.0;
   renderLayerList();
+  if (currentTab === "part-crop") renderCanvas();
   await persistLayers(true);
 }
 
@@ -1096,6 +1127,7 @@ async function regeneratePartById(id) {
   selectedId = id;
   renderLayerList();
   renderInspector();
+  if (currentTab === "part-crop") renderCanvas();
   await generateSelectedPart();
 }
 
@@ -1279,6 +1311,7 @@ async function deleteLayer(idx) {
   if (removed && removed.id === selectedId) selectedId = state.layers[0]?.id || null;
   renderLayerList();
   renderInspector();
+  if (currentTab === "part-crop") renderCanvas();
   await persistLayers(true);
 }
 
@@ -1298,6 +1331,7 @@ async function addLayer() {
   selectedId = id;
   renderLayerList();
   renderInspector();
+  if (currentTab === "part-crop") renderCanvas();
   await persistLayers(false);
 }
 
@@ -1365,7 +1399,7 @@ function setTab(tab) {
 function applyViewZoom() {
   const z = parseInt(document.getElementById("viewZoom").value, 10) || 100;
   document.getElementById("viewZoomVal").textContent = z + "%";
-  document.querySelectorAll("#canvasArea .checker-img").forEach(img => {
+  document.querySelectorAll("#canvasArea .checker-img:not([data-fixed-zoom])").forEach(img => {
     if (z === 100) {
       img.style.height = "";
       img.style.maxHeight = "calc(100vh - 155px)";
@@ -1375,6 +1409,121 @@ function applyViewZoom() {
       img.style.maxWidth = "none";
       img.style.height = `calc((100vh - 155px) * ${z / 100})`;
     }
+  });
+}
+
+async function savePartCrop(layer, box, mode) {
+  if (box) {
+    layer.part_bbox = box;
+    layer.part_crop_mode = mode;
+  } else {
+    delete layer.part_bbox;
+    delete layer.part_crop_mode;
+  }
+  try {
+    await persistLayers();
+    if (currentTab === "part-crop" && selectedId === layer.id) renderCanvas();
+    setStatus(box ? "パーツ別クロップを保存しました" : "パーツ別クロップの範囲を解除しました");
+  } catch (e) {
+    await fetchState().catch(() => {});
+    setStatus("パーツ別クロップの保存に失敗しました: " + e.message);
+  }
+}
+
+function renderPartCropEditor(area) {
+  const layer = state.layers.find(item => item.id === selectedId);
+  if (!layer || layer.source_part_id || (layer.blend_mode || "normal") !== "normal") {
+    area.textContent = "パーツ別クロップを設定する通常レイヤーを選んでください。";
+    return;
+  }
+  const original = `/api/image?kind=source&v=${imgVer}`;
+  const bbox = Array.isArray(layer.part_bbox) ? layer.part_bbox : null;
+  const preview = `/api/image?kind=local_crop&id=${encodeURIComponent(layer.id)}&v=${imgVer}-${encodeURIComponent(bbox?.join("-") || "")}`;
+  area.innerHTML = `
+    <div class="part-crop-editor">
+      <div class="part-crop-source" title="対象パーツをドラッグで囲む">
+        <img class="checker-img" src="${original}" alt="元イラスト" draggable="false">
+        <div class="part-crop-frame" hidden></div>
+      </div>
+      <div class="part-crop-options">
+        <strong>${escapeHtml(layer.name_jp)}</strong>
+        <div class="preview-label">元絵で小パーツをドラッグして囲みます。生成時は余白が自動で付きます。</div>
+        <div class="field">
+          <label for="partCropMode">生成時の参照</label>
+          <select id="partCropMode" ${bbox ? "" : "disabled"}>
+            <option value="off">入力クロップ設定を使用</option>
+            <option value="local">パーツ別クロップ</option>
+            <option value="context">パーツ別クロップ＋全体参照</option>
+          </select>
+        </div>
+        ${bbox ? `<div class="preview-label">余白付きの生成範囲</div>
+          <img class="checker-img" data-fixed-zoom src="${preview}" alt="余白付きの生成範囲">
+          <button id="clearPartCrop" class="sm">範囲を解除</button>` : ""}
+        <div class="preview-label">Nano Banana 3 の透過PNG生成で使用します。</div>
+      </div>
+    </div>`;
+  const source = area.querySelector(".part-crop-source");
+  const image = source.querySelector("img");
+  const frame = source.querySelector(".part-crop-frame");
+  const mode = area.querySelector("#partCropMode");
+  mode.value = layer.part_crop_mode || "off";
+  mode.addEventListener("change", () => savePartCrop(layer, bbox, mode.value));
+  area.querySelector("#clearPartCrop")?.addEventListener("click", () => savePartCrop(layer, null, "off"));
+
+  function showBox(box) {
+    frame.hidden = !box;
+    if (!box) return;
+    const [top, left, bottom, right] = box;
+    frame.style.top = `${top / 10}%`;
+    frame.style.left = `${left / 10}%`;
+    frame.style.width = `${(right - left) / 10}%`;
+    frame.style.height = `${(bottom - top) / 10}%`;
+  }
+  showBox(bbox);
+
+  let drag = null;
+  function point(event) {
+    const rect = image.getBoundingClientRect();
+    const normalized = fraction => Math.round(Math.max(0, Math.min(1, fraction)) * 100000) / 100;
+    return [normalized((event.clientY - rect.top) / rect.height), normalized((event.clientX - rect.left) / rect.width)];
+  }
+  function drawnBox(event) {
+    const [y, x] = point(event);
+    return [Math.min(y, drag.y), Math.min(x, drag.x), Math.max(y, drag.y), Math.max(x, drag.x)];
+  }
+
+  source.addEventListener("pointerdown", event => {
+    if (drag || !event.isPrimary || event.button !== 0 || !image.naturalWidth) return;
+    const [y, x] = point(event);
+    drag = { id: event.pointerId, x, y, clientX: event.clientX, clientY: event.clientY };
+    source.setPointerCapture(event.pointerId);
+    showBox(drawnBox(event));
+  });
+  source.addEventListener("pointermove", event => {
+    if (drag?.id === event.pointerId) showBox(drawnBox(event));
+  });
+  source.addEventListener("pointerup", event => {
+    if (drag?.id !== event.pointerId) return;
+    const box = drawnBox(event);
+    const distance = Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY);
+    drag = null;
+    const height = (box[2] - box[0]) * state.height / 1000;
+    const width = (box[3] - box[1]) * state.width / 1000;
+    if (distance < 3 || !width || !height) {
+      showBox(bbox);
+      return;
+    }
+    if (Math.max(width, height) > Math.min(state.width, state.height) * 0.4) {
+      showBox(bbox);
+      setStatus("範囲が大きすぎます。対象パーツだけを囲んでください。");
+      return;
+    }
+    savePartCrop(layer, box, bbox ? mode.value : "local");
+  });
+  source.addEventListener("lostpointercapture", event => {
+    if (drag?.id !== event.pointerId) return;
+    drag = null;
+    showBox(bbox);
   });
 }
 
@@ -1417,6 +1566,8 @@ function renderCanvas() {
         </div>
       `;
     }
+  } else if (currentTab === "part-crop") {
+    renderPartCropEditor(area);
   } else if (currentTab === "crops") {
     const crops = state.recommended_crops || {};
     const labels = {
@@ -1622,7 +1773,7 @@ async function generateSelectedPart() {
   showLoading(`パーツ生成中: ${l.name_jp}`);
   try {
     setStatus(`生成中: ${l.name_jp} ...`);
-    await api("/api/generate_part", {
+    const result = await api("/api/generate_part", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1631,7 +1782,9 @@ async function generateSelectedPart() {
       }),
     });
     updatePartImages([l.id]);
-    setStatus(`生成完了: ${l.name_jp}`);
+    const cropLabel = result.part_crop_mode === "context" ? "パーツ別クロップ＋全体参照"
+      : result.part_crop_mode === "local" ? "パーツ別クロップ" : "";
+    setStatus(`生成完了: ${l.name_jp}${cropLabel ? `（${cropLabel}・${result.api_size}）` : ""}`);
     refreshComposite().catch(showPreviewError);
   } catch (e) {
     alert("生成エラー:\n" + e.message);

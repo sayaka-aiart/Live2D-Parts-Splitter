@@ -71,6 +71,8 @@ Output strictly valid JSON with this schema:
       "name_jp": "日本語レイヤー名",
       "crop_source": "face_zoom|head_crop|upper_crop|lower_crop|full_body",
       "blend_mode": "normal|multiply|add|screen",
+      "part_bbox": null,
+      "part_crop_mode": "off",
       "part_task": "Exact English instruction using VIEWER'S LEFT / VIEWER'S RIGHT describing ONLY what to isolate or newly generate",
       "inpaint_instruction": "Exact English instruction for completing occluded areas or wrap-around geometry"
     }
@@ -87,6 +89,7 @@ CRITICAL RIGGING RULES:
 7. Include unseen X-rotation wrap-around parts: left/right ears (even if hidden), inner cape/coat/skirt lining, torso side wrap-around, wing/tail roots.
 8. Include separate Multiply cast-shadow layers (bangs on face, chin on neck, cape/collar on torso, waist ribbon on skirt, skirt hem on thighs).
 9. CROP BOXES (`recommended_crops`): Each crop is a square of pixel side `size = size_norm * min(width, height)` anchored at `(x_norm * width, y_norm * height)`. `size_norm` may be up to 1.3 on tall standing images (chroma-key padding is added automatically). CRITICAL: `lower_crop` MUST reach all the way down to the very bottom of the shoes/feet (`y_norm + size / height >= 1.0`) so legs and boots are NEVER cut off!
+   For a small, clearly located NORMAL layer, return the tight `part_bbox` as [ymin, xmin, ymax, xmax], normalized to 0–1000 against this entire input image. Keep its original `crop_source` as a fallback. Set `part_crop_mode` to "local" for self-contained details such as distinctive hairpins, or "context" when full-character context helps identify the correct part, such as an eyebrow partly covered by bangs. Use null and "off" if placement is uncertain, substantial reconstruction is needed, or the part is large or spread out. Do not add padding to `part_bbox`.
 10. NEUTRAL 2D GAME-ART TERMINOLOGY: Always describe every part using neutral, all-ages 2D game-art / Live2D sprite terminology. For legs and skirt layers, use neutral terms like "upper leg segment", "lower leg segment", "decorative black leg strap/band", "inner skirt back fabric".
 11. BACK HAIR SEPARATION: For any back-hair / rear-head base layer (`hair_back`), ALWAYS explicitly instruct to COMPLETELY ERASE all front bangs, forehead hair strands, cheek-framing side locks, and hairpins/ribbons (since those are on separate front layers), leaving ONLY the smooth, solid, softly shaded rear-of-head dome and nape hair behind the face and neck with NO dangling front bang tips.
 """
@@ -348,6 +351,7 @@ Output strictly valid JSON:
 
 
 API_RESOLUTIONS = ("auto", "1K", "2K", "4K", "8K")
+PART_CROP_MODES = ("off", "local", "context")
 
 
 def default_state():
@@ -360,6 +364,7 @@ def default_state():
         "resolution": "orig",  # PSD canvas size
         "api_resolution": "auto",
         "native_alpha": True,
+        "use_part_crops": True,
         "smart_res": True,     # Auto-select minimum needed API imageSize per part to save cost
         "chroma_key_hex": "#00FF00",
         "recommended_crops": {
@@ -560,6 +565,39 @@ def compute_crop_box(norm_box, w: int, h: int):
     return (x0, y0, size)
 
 
+def valid_part_bbox(box):
+    return (isinstance(box, list) and len(box) == 4
+            and all(valid_number(n, 0, 1000) for n in box)
+            and box[0] < box[2] and box[1] < box[3])
+
+
+def compute_part_crop_box(bbox, w, h):
+    if not valid_part_bbox(bbox) or min(w, h) <= 0:
+        return None
+    y0, x0, y1, x1 = bbox
+    part_long = max((x1 - x0) * w, (y1 - y0) * h) / 1000
+    # A tight box locates the part. The actual input also carries surrounding detail.
+    if part_long > min(w, h) * 0.4:
+        return None
+    side = min(w, h, max(64, math.ceil(min(w, h) * 0.16), math.ceil(part_long * 1.65)))
+    x = max(0, min(w - side, round((x0 + x1) * w / 2000 - side / 2)))
+    y = max(0, min(h - side, round((y0 + y1) * h / 2000 - side / 2)))
+    return x, y, side
+
+
+def active_part_crop(st, layer):
+    mode = layer.get("part_crop_mode", "off")
+    if mode not in ("local", "context") or layer.get("source_part_id") or layer.get("blend_mode", "normal") != "normal":
+        return None
+    return compute_part_crop_box(layer.get("part_bbox"), st["width"], st["height"])
+
+
+def clear_part_crops(st):
+    for layer in st["layers"]:
+        layer.pop("part_bbox", None)
+        layer.pop("part_crop_mode", None)
+
+
 def get_source_alpha_bbox(src: Image.Image):
     w, h = src.size
     arr = np.array(src.convert("RGBA"))
@@ -751,6 +789,10 @@ def validate_layers(layers):
             raise InvalidProject("レイヤー名がありません")
         if layer.get("api_resolution", "inherit") not in ("inherit", *API_RESOLUTIONS):
             raise InvalidProject("レイヤーのAPI生成サイズが無効です")
+        if layer.get("part_crop_mode", "off") not in PART_CROP_MODES:
+            raise InvalidProject("パーツ別クロップの参照設定が無効です")
+        if "part_bbox" in layer and not valid_part_bbox(layer["part_bbox"]):
+            raise InvalidProject("パーツ別クロップの範囲が無効です")
         for field, low, high in (
             ("offset_x", -1_000_000, 1_000_000), ("offset_y", -1_000_000, 1_000_000),
             ("scale", 0.1, 3), ("opacity", 0, 255),
@@ -807,6 +849,8 @@ def validate_zip_project(staged):
         raise InvalidProject("解像度設定が無効です")
     if type(st["native_alpha"]) is not bool:
         raise InvalidProject("透過PNGの設定が無効です")
+    if type(st["use_part_crops"]) is not bool:
+        raise InvalidProject("パーツ別クロップの設定が無効です")
     if "updated_at" in st and not valid_number(st["updated_at"], 0, 253402300799):
         raise InvalidProject("更新日時が無効です")
 
@@ -1044,7 +1088,8 @@ def delete_batch_reference(api_key, name):
         return False
 
 
-def call_transparent_image(api_key, model, prompt, image, aspect, resolution, file_uri):
+def call_transparent_image(api_key, model, prompt, image, aspect, resolution, file_uri,
+                           context_reference=None, context_uri=None):
     if model != "gemini-nano-banana-3":
         raise GeminiError("透過PNG生成には Nano Banana 3 を選択してください")
     reference = {"type": "image", "mime_type": "image/png"}
@@ -1052,6 +1097,21 @@ def call_transparent_image(api_key, model, prompt, image, aspect, resolution, fi
         reference["uri"] = file_uri
     else:
         reference["data"] = image if isinstance(image, str) else pil_to_b64_png(image)
+    inputs = [reference]
+    if context_reference:
+        context = {"type": "image", "mime_type": "image/png"}
+        if context_uri:
+            context["uri"] = context_uri
+        else:
+            context["data"] = context_reference
+        inputs.append(context)
+        prompt = (
+            "The FIRST image is the exact output canvas and the only source for scale and placement. "
+            "The SECOND image is the entire same character for identity, viewer's left/right, "
+            "and surrounding anatomy only. Preserve the framing of the first cropped image. "
+            "Do not use the full character framing or move/rescale the part.\n\n" + prompt
+        )
+    inputs.append({"type": "text", "text": prompt})
     response_format = {
         "type": "image", "background": "transparent", "mime_type": "image/png", "aspect_ratio": aspect,
     }
@@ -1062,7 +1122,7 @@ def call_transparent_image(api_key, model, prompt, image, aspect, resolution, fi
             "https://generativelanguage.googleapis.com/v1beta/interactions",
             headers={"x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
             json={
-                "model": model, "input": [reference, {"type": "text", "text": prompt}],
+                "model": model, "input": inputs,
                 "response_format": response_format, "store": False,
             },
             timeout=300, allow_redirects=False,
@@ -1091,9 +1151,12 @@ def call_transparent_image(api_key, model, prompt, image, aspect, resolution, fi
 
 def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image | str, aspect: str,
                       resolution: str = "orig", temperature: float = 0.25,
-                      *, attempts=3, decode=True, transparent=False, file_uri=None) -> Image.Image:
+                      *, attempts=3, decode=True, transparent=False, file_uri=None,
+                      context_reference=None, context_uri=None) -> Image.Image:
     if transparent:
-        return call_transparent_image(api_key, model, prompt, img, aspect, resolution, file_uri)
+        return call_transparent_image(
+            api_key, model, prompt, img, aspect, resolution, file_uri, context_reference, context_uri,
+        )
 
     img_cfg = {"aspectRatio": aspect}
     # Select a supported API size before sending the request. PSD size is set separately.
@@ -1317,7 +1380,16 @@ def render_preview(st):
     return frame
 
 
-def prepare_part_reference(st, layer, resolution, smart_res, references, transparent=False, api_resolution="auto"):
+def make_local_crop(box, source=None):
+    x, y, side = box
+    if source is not None:
+        return source.crop((x, y, x + side, y + side))
+    with Image.open(os.path.join(PROJ_DIR, "source.png")) as image:
+        return make_local_crop(box, image).convert("RGBA")
+
+
+def prepare_part_reference(st, layer, resolution, smart_res, references, transparent=False, api_resolution="auto",
+                           local_box=None):
     bg_hex = st.get("chroma_key_hex", "#00FF00")
     blend = layer.get("blend_mode", "normal")
     tw, th = get_target_canvas_size(st, resolution)
@@ -1327,7 +1399,19 @@ def prepare_part_reference(st, layer, resolution, smart_res, references, transpa
     parent_path = os.path.join(PARTS_OUT_DIR, f"{parent_id}.png")
 
     frame = None
-    if parent_id and os.path.isfile(parent_path):
+    if local_box:
+        x, y, side = local_box
+        # Scale the actual input crop into the PSD canvas, including its margin.
+        sw, sh = st["width"], st["height"]
+        box = (round(x * tw / sw), round(y * th / sh), max(1, round(side * max(tw / sw, th / sh))))
+        # Most local references are unique. Encode these per request rather than retaining all of them.
+        if "local_crop_source" not in references:
+            with Image.open(os.path.join(PROJ_DIR, "source.png")) as source:
+                references["local_crop_source"] = source.convert("RGBA")
+        with make_local_crop(local_box, references["local_crop_source"]) as part_crop:
+            reference = pil_to_b64_png(part_crop)
+        aspect = "1:1"
+    elif parent_id and os.path.isfile(parent_path):
         cache_key = ("parent_part", parent_id, transparent, tw, th)
         if cache_key not in references:
             ref_img, box = make_part_square_ref(parent_path, tw, th, bg_hex, transparent=transparent)
@@ -1385,6 +1469,7 @@ def prepare_part_reference(st, layer, resolution, smart_res, references, transpa
 def generate_layer_image(st, layer, body, batch=None):
     resolution = body.get("resolution") or st.get("resolution", "orig")
     smart_res = body.get("smart_res", st.get("smart_res", True))
+    use_part_crops = body.get("use_part_crops", st.get("use_part_crops", True))
     api_resolution = layer.get("api_resolution", "inherit")
     if api_resolution == "inherit":
         api_resolution = body.get("api_resolution", st.get("api_resolution", "auto"))
@@ -1398,19 +1483,33 @@ def generate_layer_image(st, layer, body, batch=None):
     with PROJECT_LOCK:
         if batch and batch.stop_event.is_set():
             return None
+        local_box = active_part_crop(st, layer) if transparent and use_part_crops else None
+        references = batch.references if batch else {}
         reference, prompt, aspect, api_size, box, tw, th, blend, bg_hex, frame = prepare_part_reference(
-            st, layer, resolution, smart_res, batch.references if batch else {}, transparent, api_resolution,
+            st, layer, resolution, smart_res, references, transparent, api_resolution, local_box,
         )
+        context_reference = None
+        if local_box and layer["part_crop_mode"] == "context":
+            if "part_crop_context" not in references:
+                with references["local_crop_source"].copy() as context:
+                    context.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                    references["part_crop_context"] = pil_to_b64_png(context)
+            context_reference = references["part_crop_context"]
+        if local_box and not batch:
+            references.pop("local_crop_source").close()
     file_uri = None
+    context_uri = None
     if batch:
-        if model == "gemini-nano-banana-3" and not layer.get("source_part_id"):
-            file_uri = batch.reference_uri(body["api_key"], reference, layer, transparent)
+        if context_reference:
+            context_uri = batch.reference_uri(body["api_key"], context_reference, None, transparent)
+        elif not local_box and model == "gemini-nano-banana-3" and not layer.get("source_part_id"):
+            file_uri = batch.reference_uri(body["api_key"], reference, layer.get("crop_source", "full_body"), transparent)
         if not acquire_batch_send_slot(batch.stop_event, batch.requests_per_minute):
             return None
     image = call_gemini_image(
         body["api_key"], model, prompt, reference, aspect, api_size,
         float(body.get("temperature", 0.25)), attempts=1 if batch else 3, decode=False,
-        transparent=transparent, file_uri=file_uri,
+        transparent=transparent, file_uri=file_uri, context_reference=context_reference, context_uri=context_uri,
     )
     lid = layer["id"]
     with image, PROJECT_LOCK:
@@ -1429,7 +1528,8 @@ def generate_layer_image(st, layer, body, batch=None):
                 output.save(part)
                 raw.replace(Path(RAW_OUT_DIR) / f"{lid}.png")
                 part.replace(Path(PARTS_OUT_DIR) / f"{lid}.png")
-    return {"ok": True, "id": lid, "size": [tw, th], "api_size": api_size}
+    return {"ok": True, "id": lid, "size": [tw, th], "api_size": api_size,
+            "part_crop_mode": layer["part_crop_mode"] if local_box else "off"}
 
 
 def batch_send_delay(now, limit):
@@ -1470,8 +1570,8 @@ class GenerationBatch:
         self.reference_counts = {}
         self.upload_lock = threading.Lock()
 
-    def reference_uri(self, api_key, reference, layer, transparent):
-        if self.reference_counts.get((layer.get("crop_source", "full_body"), transparent), 0) < 2:
+    def reference_uri(self, api_key, reference, crop_key, transparent):
+        if self.reference_counts.get((crop_key, transparent), 0) < 2:
             return None
         with self.upload_lock:
             if self.stop_event.is_set():
@@ -1497,9 +1597,17 @@ class GenerationBatch:
 
     def run(self, st, layers, body):
         uses_alpha = body.get("native_alpha", st.get("native_alpha", True))
+        nano_banana_3 = (body.get("image_model") or "gemini-nano-banana-3") == "gemini-nano-banana-3"
+        use_part_crops = body.get("use_part_crops", st.get("use_part_crops", True))
         for layer in layers:
             if not layer.get("source_part_id"):
-                key = (layer.get("crop_source", "full_body"), bool(uses_alpha and layer.get("blend_mode", "normal") == "normal"))
+                transparent = bool(uses_alpha and layer.get("blend_mode", "normal") == "normal")
+                if transparent and nano_banana_3 and use_part_crops and active_part_crop(st, layer):
+                    if layer["part_crop_mode"] != "context":
+                        continue
+                    key = (None, True)
+                else:
+                    key = (layer.get("crop_source", "full_body"), transparent)
                 self.reference_counts[key] = self.reference_counts.get(key, 0) + 1
         pending = iter(layers)
 
@@ -1542,6 +1650,9 @@ class GenerationBatch:
                     print("Gemini Files APIの一時ファイルを削除できませんでした。サービス側の自動削除を待ちます。", flush=True)
             with PROJECT_LOCK:
                 self.reference_files.clear()
+                local_source = self.references.pop("local_crop_source", None)
+                if local_source is not None:
+                    local_source.close()
                 self.references.clear()
                 self.running = False
 
@@ -1678,7 +1789,7 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             kind = qs.get("kind", [""])[0]
             lid = qs.get("id", [""])[0]
-            if kind in ("crop", "part", "part_zoom", "thumb") and not valid_image_id(lid):
+            if kind in ("crop", "local_crop", "part", "part_zoom", "thumb") and not valid_image_id(lid):
                 self.send_json({"ok": False, "error": "画像IDが無効です"}, 400)
                 return
             if kind == "source":
@@ -1687,6 +1798,18 @@ class Handler(BaseHTTPRequestHandler):
                 fpath = os.path.join(PROJ_DIR, "source_bg.png")
             elif kind == "crop":
                 fpath = os.path.join(PROJ_DIR, f"crop_{lid}.png")
+            elif kind == "local_crop":
+                st = load_state()
+                layer = next((layer for layer in st["layers"] if layer["id"] == lid), None)
+                box = compute_part_crop_box(layer.get("part_bbox"), st["width"], st["height"]) if layer else None
+                if not box or not os.path.isfile(os.path.join(PROJ_DIR, "source.png")):
+                    self.send_error(404)
+                    return
+                with make_local_crop(box) as crop:
+                    buf = BytesIO()
+                    crop.save(buf, format="PNG", compress_level=1)
+                self.send_bytes(buf.getvalue(), "image/png")
+                return
             elif kind == "part":
                 fpath = os.path.join(PARTS_OUT_DIR, f"{lid}.png")
             elif kind == "part_zoom":
@@ -1993,6 +2116,7 @@ class Handler(BaseHTTPRequestHandler):
                 st["source_exists"] = True
                 st["is_apose"] = False
                 st["width"], st["height"] = img.size
+                clear_part_crops(st)
                 if "chroma_key_hex" in body:
                     st["chroma_key_hex"] = body["chroma_key_hex"]
                 if not st.get("layers"):
@@ -2051,6 +2175,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 st["width"], st["height"] = tw, th
                 st["is_apose"] = True
+                clear_part_crops(st)
                 save_state(st)
                 build_bg_and_crops(st)
                 self.send_json({"ok": True, "width": tw, "height": th})
@@ -2066,6 +2191,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = load_state()
                 st["width"], st["height"] = orig_img.size
                 st["is_apose"] = False
+                clear_part_crops(st)
                 save_state(st)
                 build_bg_and_crops(st)
                 self.send_json({"ok": True, "width": orig_img.size[0], "height": orig_img.size[1]})
@@ -2091,6 +2217,10 @@ class Handler(BaseHTTPRequestHandler):
                     if type(body["native_alpha"]) is not bool:
                         raise InvalidProject("透過PNGの設定が無効です")
                     st["native_alpha"] = body["native_alpha"]
+                if "use_part_crops" in body:
+                    if type(body["use_part_crops"]) is not bool:
+                        raise InvalidProject("パーツ別クロップの設定が無効です")
+                    st["use_part_crops"] = body["use_part_crops"]
                 if "smart_res" in body:
                     st["smart_res"] = bool(body["smart_res"])
                 if "recommended_crops" in body:
@@ -2187,7 +2317,7 @@ class Handler(BaseHTTPRequestHandler):
                     st["recommended_crops"] = ensure_lower_crop_covers_bottom(plan["recommended_crops"], img)
                 layers = []
                 for l in plan.get("layers_front_to_back", []):
-                    layers.append({
+                    layer = {
                         "id": l["id"],
                         "name_jp": l["name_jp"],
                         "crop_source": l.get("crop_source", "full_body"),
@@ -2196,7 +2326,12 @@ class Handler(BaseHTTPRequestHandler):
                         "inpaint_instruction": l.get("inpaint_instruction", ""),
                         "visible": True,
                         "opacity": 255,
-                    })
+                    }
+                    bbox = l.get("part_bbox")
+                    mode = l.get("part_crop_mode")
+                    if layer["blend_mode"] == "normal" and mode in ("local", "context") and compute_part_crop_box(bbox, *img.size):
+                        layer.update(part_bbox=bbox, part_crop_mode=mode)
+                    layers.append(layer)
                 validate_layers(layers)
                 validate_crops(st["recommended_crops"])
                 st["layers"] = layers
