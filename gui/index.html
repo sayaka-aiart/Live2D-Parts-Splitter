@@ -512,7 +512,7 @@
       <button class="sm primary" onclick="quickSaveProject()" title="プロジェクトを保存 (Ctrl+S)">保存</button>
       <button class="sm" onclick="openLoadModal()" title="保存済みプロジェクトの読込・管理">読込</button>
     </div>
-    <input id="apiKey" type="password" placeholder="Gemini APIキー" style="width:165px;" />
+    <input id="apiKey" type="password" autocomplete="off" placeholder="Gemini APIキー" style="width:165px;" />
     <input id="imageModel" list="imageModelList" type="text" value="gemini-nano-banana-3" title="画像生成モデルID" style="width:160px;" />
     <datalist id="imageModelList">
       <option value="gemini-nano-banana-3">Nano Banana 3 (最新・推奨)</option>
@@ -778,13 +778,11 @@ let selectedId = null;
 let currentTab = "compare";
 let batchRunning = false;
 let imgVer = Date.now();
-const partVers = {};
+const partVers = Object.create(null);
 function getPartVer(id) { return partVers[id] || 1; }
 
-// Restore API key & model preferences
-const savedKey = localStorage.getItem("l2d_api_key");
-if (savedKey) document.getElementById("apiKey").value = savedKey;
-document.getElementById("apiKey").addEventListener("input", e => localStorage.setItem("l2d_api_key", e.target.value));
+// Remove the key saved by older versions. The input only keeps it for this page.
+localStorage.removeItem("l2d_api_key");
 
 let loadingInterval = null;
 function showLoading(msg) {
@@ -876,21 +874,29 @@ function renderLayerList() {
 
     const thumbSrc = l.has_image ? `/api/image?kind=thumb&id=${encodeURIComponent(l.id)}&v=${getPartVer(l.id)}` : "";
     div.innerHTML = `
-      <input type="checkbox" ${l.visible !== false ? "checked" : ""} onclick="event.stopPropagation(); toggleVis('${l.id}', this.checked)" title="表示/非表示" />
+      <input type="checkbox" ${l.visible !== false ? "checked" : ""} data-action="visibility" title="表示/非表示" />
       ${thumbSrc ? `<img class="thumb" src="${thumbSrc}" />` : `<div class="thumb"></div>`}
       <div class="layer-info">
         <div class="layer-name">${escapeHtml(l.name_jp)}</div>
         <div class="layer-meta">
           <span class="dot ${l.has_image ? "ok" : "empty"}"></span>
-          <span class="badge ${l.blend_mode || "normal"}">${blendJp[l.blend_mode || "normal"]}</span>
-          <span>${l.crop_source || "full_body"}</span>
+          <span class="badge ${escapeHtml(l.blend_mode || "normal")}">${escapeHtml(blendJp[l.blend_mode || "normal"])}</span>
+          <span>${escapeHtml(l.crop_source || "full_body")}</span>
         </div>
       </div>
-      <button class="sm" onclick="event.stopPropagation(); regeneratePartById('${l.id}')" title="このパーツを再生成">↻</button>
+      <button class="sm" data-action="regenerate" title="このパーツを再生成">↻</button>
       <button class="sm" onclick="event.stopPropagation(); moveLayer(${idx}, -1)" title="手前へ">▲</button>
       <button class="sm" onclick="event.stopPropagation(); moveLayer(${idx}, 1)" title="奥へ">▼</button>
       <button class="sm" onclick="event.stopPropagation(); deleteLayer(${idx})" title="削除">×</button>
     `;
+    div.querySelector('[data-action="visibility"]').addEventListener("click", event => {
+      event.stopPropagation();
+      toggleVis(l.id, event.currentTarget.checked);
+    });
+    div.querySelector('[data-action="regenerate"]').addEventListener("click", event => {
+      event.stopPropagation();
+      regeneratePartById(l.id);
+    });
     el.appendChild(div);
   });
 }
@@ -1693,11 +1699,13 @@ async function refreshProjectList() {
         ${thumbHtml}
         <div class="proj-info">
           <div class="proj-title">${escapeHtml(p.name)}${isCur ? ' <span class="badge normal" style="background:var(--accent);color:#fff;">編集中</span>' : ""}</div>
-          <div class="proj-meta">${dimText} ・ 生成済 ${p.generated_count}/${p.layer_count}層 ・ ${formatDateTime(p.updated_at)}</div>
+          <div class="proj-meta">${escapeHtml(dimText)} ・ 生成済 ${escapeHtml(p.generated_count)}/${escapeHtml(p.layer_count)}層 ・ ${escapeHtml(formatDateTime(p.updated_at))}</div>
         </div>
-        <button class="sm primary" onclick="loadProject('${escapeHtml(p.id).replace(/'/g, "\\'")}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')">読込</button>
-        <button class="sm danger" onclick="deleteProject('${escapeHtml(p.id).replace(/'/g, "\\'")}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')">削除</button>
+        <button class="sm primary" data-action="load">読込</button>
+        <button class="sm danger" data-action="delete">削除</button>
       `;
+      div.querySelector('[data-action="load"]').addEventListener("click", () => loadProject(p.id, p.name));
+      div.querySelector('[data-action="delete"]').addEventListener("click", () => deleteProject(p.id, p.name));
       listEl.appendChild(div);
     }
   } catch (e) {

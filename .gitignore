@@ -3,6 +3,7 @@ _work/
 parts/
 raw_generated/
 gui_project/
+.l2d-import-*/
 projects/
 output_api/
 api_raw/
@@ -17,6 +18,7 @@ api_parts/
 !docs/*.webp
 *.psd
 *.psb
+*.l2dproj.zip
 
 # One-off character-specific scripts
 process_parts.py

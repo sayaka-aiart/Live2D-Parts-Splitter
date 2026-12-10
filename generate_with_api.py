@@ -21,11 +21,12 @@ import json
 import os
 import time
 from io import BytesIO
+import httpx
 import numpy as np
 from PIL import Image
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 PLANNER_MODEL = os.environ.get("GEMINI_PLANNER_MODEL", "gemini-4-neon")
 IMAGE_MODEL = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3")
@@ -146,6 +147,27 @@ def compute_crop_box(norm_box, w: int, h: int):
     return (x0, y0, size)
 
 
+class GenerationError(RuntimeError):
+    pass
+
+
+def check_generation_response(response):
+    feedback = response.prompt_feedback
+    block_reason = getattr(feedback, "block_reason", None)
+    if block_reason and block_reason not in ("BLOCKED_REASON_UNSPECIFIED", "BLOCK_REASON_UNSPECIFIED"):
+        raise GenerationError("Gemini blocked the request. Generation stopped.")
+    if not response.candidates:
+        raise GenerationError("Gemini did not return any candidates. Generation stopped.")
+    candidate = response.candidates[0]
+    reason = getattr(candidate.finish_reason, "value", candidate.finish_reason)
+    if reason in {
+        "SAFETY", "IMAGE_SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT",
+        "IMAGE_PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_RECITATION", "MODEL_ARMOR",
+    }:
+        raise GenerationError(f"Gemini blocked the output ({reason}). Generation stopped.")
+    return candidate
+
+
 def run_plan(client, image_path: str, plan_path: str):
     img = Image.open(image_path).convert("RGBA")
     resp = client.models.generate_content(
@@ -156,6 +178,7 @@ def run_plan(client, image_path: str, plan_path: str):
             response_mime_type="application/json",
         ),
     )
+    check_generation_response(resp)
     plan = json.loads(resp.text)
     with open(plan_path, "w", encoding="utf-8") as f:
         json.dump(plan, f, ensure_ascii=False, indent=2)
@@ -226,7 +249,8 @@ def run_generate(client, image_path: str, plan_path: str, out_dir: str):
             ),
         )
         gen_rgb = None
-        for p in resp.candidates[0].content.parts:
+        candidate = check_generation_response(resp)
+        for p in (candidate.content.parts if candidate.content else None) or []:
             if p.inline_data is not None:
                 gen_rgb = Image.open(BytesIO(p.inline_data.data)).convert("RGB")
                 break
@@ -274,12 +298,21 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     plan_path = os.path.join(args.out, "parts_plan.json")
-    client = genai.Client()
-
-    if args.plan:
-        run_plan(client, args.image, plan_path)
-    if args.run:
-        run_generate(client, args.image, plan_path, args.out)
+    try:
+        client = genai.Client()
+    except ValueError:
+        ap.exit(1, "Gemini API client initialization failed. Check the API key environment variable.\n")
+    try:
+        if args.plan:
+            run_plan(client, args.image, plan_path)
+        if args.run:
+            run_generate(client, args.image, plan_path, args.out)
+    except GenerationError as exc:
+        ap.exit(1, f"{exc}\n")
+    except errors.APIError as exc:
+        ap.exit(1, f"Gemini API request failed (HTTP {exc.code}).\n")
+    except httpx.RequestError:
+        ap.exit(1, "Could not connect to the Gemini API.\n")
 
 
 if __name__ == "__main__":

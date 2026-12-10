@@ -9,11 +9,14 @@ import json
 import os
 import re
 import shutil
+import stat
+import tempfile
 import threading
 import time
 import webbrowser
 import zipfile
 from io import BytesIO
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
@@ -77,7 +80,7 @@ CRITICAL RIGGING RULES:
 7. Include unseen X-rotation wrap-around parts: left/right ears (even if hidden), inner cape/coat/skirt lining, torso side wrap-around, wing/tail roots.
 8. Include separate Multiply cast-shadow layers (bangs on face, chin on neck, cape/collar on torso, waist ribbon on skirt, skirt hem on thighs).
 9. CROP BOXES (`recommended_crops`): Each crop is a square of pixel side `size = size_norm * min(width, height)` anchored at `(x_norm * width, y_norm * height)`. `size_norm` may be up to 1.3 on tall standing images (chroma-key padding is added automatically). CRITICAL: `lower_crop` MUST reach all the way down to the very bottom of the shoes/feet (`y_norm + size / height >= 1.0`) so legs and boots are NEVER cut off!
-10. NEUTRAL 2D GAME-ART TERMINOLOGY: Always describe every part using neutral, all-ages 2D game-art / Live2D sprite terminology. For legs and skirt layers, use neutral terms like "upper leg segment", "lower leg segment", "decorative black leg strap/band", "inner skirt back fabric" — NEVER use words like "bare", "naked", "garter", "harness", "suspender", "lingerie", "underwear", or "underside cavity", which can cause false-positive safety rejections in image-editing models.
+10. NEUTRAL 2D GAME-ART TERMINOLOGY: Always describe every part using neutral, all-ages 2D game-art / Live2D sprite terminology. For legs and skirt layers, use neutral terms like "upper leg segment", "lower leg segment", "decorative black leg strap/band", "inner skirt back fabric".
 """
 
 TEMPLATE_NORMAL = """Edit the reference character illustration for professional high-articulation Live2D rigging parts separation.
@@ -559,8 +562,9 @@ def ensure_lower_crop_covers_bottom(crops_dict: dict, src: Image.Image) -> dict:
     return crops_dict
 
 
-def build_bg_and_crops(st):
-    src_path = os.path.join(PROJ_DIR, "source.png")
+def build_bg_and_crops(st, project_dir=None):
+    project_dir = PROJ_DIR if project_dir is None else project_dir
+    src_path = os.path.join(project_dir, "source.png")
     if not os.path.exists(src_path):
         return None, {}
     src = Image.open(src_path).convert("RGBA")
@@ -568,7 +572,7 @@ def build_bg_and_crops(st):
     bg_rgb = hex_to_rgb(st.get("chroma_key_hex", "#00FF00"))
     bg = Image.new("RGBA", (w, h), (*bg_rgb, 255))
     full_bg = Image.alpha_composite(bg, src).convert("RGB")
-    full_bg.save(os.path.join(PROJ_DIR, "source_bg.png"))
+    full_bg.save(os.path.join(project_dir, "source_bg.png"))
 
     crops = {}
     for key, norm_box in st.get("recommended_crops", {}).items():
@@ -576,9 +580,185 @@ def build_bg_and_crops(st):
         # Create square canvas filled with chroma-key so size > w pads cleanly without pixel shift
         crop_img = Image.new("RGB", (size, size), bg_rgb)
         crop_img.paste(full_bg, (-x0, -y0))
-        crop_img.save(os.path.join(PROJ_DIR, f"crop_{key}.png"))
+        crop_img.save(os.path.join(project_dir, f"crop_{key}.png"))
         crops[key] = (crop_img, (x0, y0, size))
     return full_bg, crops
+
+
+MAX_ZIP_SIZE = 512 * 1024**2
+MAX_ZIP_EXPANDED_SIZE = 1024**3
+MAX_PROJECT_PIXELS = 8192**2
+PROJECT_PNGS = {"source.png", "source_orig.png", "source_bg.png", "composite.png"}
+PROJECT_IMAGE_DIRS = {"parts", "raw", "thumbs"}
+PROJECT_LOCK = threading.Lock()
+
+
+class InvalidProject(ValueError):
+    pass
+
+
+def valid_image_id(value):
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[\w-]{1,200}", value) is not None
+        and value.upper() not in WINDOWS_RESERVED
+        and re.fullmatch(r"(?:COM|LPT)[¹²³]", value, flags=re.IGNORECASE) is None
+    )
+
+
+def validate_layers(layers):
+    if not isinstance(layers, list) or len(layers) > 512:
+        raise InvalidProject("レイヤー一覧が無効です")
+    ids = set()
+    for layer in layers:
+        if not isinstance(layer, dict) or not valid_image_id(layer.get("id")):
+            raise InvalidProject("レイヤーIDが無効です")
+        lid = layer["id"].casefold()
+        if lid in ids:
+            raise InvalidProject("同じIDのレイヤーが複数あります")
+        ids.add(lid)
+        if layer.get("source_part_id") and not valid_image_id(layer["source_part_id"]):
+            raise InvalidProject("親レイヤーIDが無効です")
+        for field in ("name_jp", "part_task", "inpaint_instruction", "crop_source", "blend_mode"):
+            if field in layer and not isinstance(layer[field], str):
+                raise InvalidProject("レイヤー設定が無効です")
+        if not isinstance(layer.get("name_jp"), str):
+            raise InvalidProject("レイヤー名がありません")
+        for field, low, high in (
+            ("offset_x", -1_000_000, 1_000_000), ("offset_y", -1_000_000, 1_000_000),
+            ("scale", 0.1, 3), ("opacity", 0, 255),
+        ):
+            if field in layer and not valid_number(layer[field], low, high):
+                raise InvalidProject("レイヤーの位置・倍率・不透明度が無効です")
+
+
+def valid_number(value, low, high):
+    return type(value) in (int, float) and low <= value <= high
+
+
+def validate_crops(crops):
+    if not isinstance(crops, dict) or len(crops) > 4:
+        raise InvalidProject("クロップ設定が無効です")
+    crop_names = default_state()["recommended_crops"]
+    for key, box in crops.items():
+        if key not in crop_names or (
+            not isinstance(box, list) or len(box) != 3
+            or not all(valid_number(n, -100, 100) for n in box)
+        ):
+            raise InvalidProject("クロップ設定が無効です")
+
+
+def project_zip_file(path):
+    parts = path.split("/")
+    if len(parts) == 1:
+        return path == "project.json" or path in PROJECT_PNGS or (
+            path.startswith("crop_") and path.endswith(".png")
+            and path[5:-4] in default_state()["recommended_crops"]
+        )
+    return (
+        len(parts) == 2 and parts[0] in PROJECT_IMAGE_DIRS
+        and parts[1].endswith(".png") and valid_image_id(parts[1][:-4])
+    )
+
+
+def validate_zip_project(staged):
+    with (staged / "project.json").open(encoding="utf-8") as f:
+        saved = json.load(f)
+    if not isinstance(saved, dict):
+        raise InvalidProject("プロジェクト設定が無効です")
+    st = default_state()
+    st.update(saved)
+    validate_layers(st["layers"])
+    validate_crops(st["recommended_crops"])
+    if not isinstance(st["chroma_key_hex"], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", st["chroma_key_hex"]):
+        raise InvalidProject("背景色が無効です")
+    if not isinstance(st["project_name"], str) or not isinstance(st["project_id"], str):
+        raise InvalidProject("プロジェクト名またはIDが無効です")
+    if type(st["source_exists"]) is not bool:
+        raise InvalidProject("元画像の設定が無効です")
+    if st["resolution"] not in ("orig", "2K", "4K", "8K"):
+        raise InvalidProject("解像度設定が無効です")
+    if "updated_at" in st and not valid_number(st["updated_at"], 0, 253402300799):
+        raise InvalidProject("更新日時が無効です")
+
+    source_size = None
+    for path in staged.rglob("*.png"):
+        with Image.open(path, formats=["PNG"]) as image:
+            if image.width * image.height > MAX_PROJECT_PIXELS:
+                raise InvalidProject("ZIP内の画像が大きすぎます")
+            if path == staged / "source.png":
+                source_size = image.size
+            image.verify()
+        with Image.open(path, formats=["PNG"]) as image:
+            image.load()
+    if st["source_exists"]:
+        dimensions = (st["width"], st["height"])
+        if any(type(n) is not int for n in dimensions) or source_size != dimensions:
+            raise InvalidProject("元画像とプロジェクト設定の寸法が一致しません")
+        if not (staged / "source_bg.png").is_file():
+            for box in st["recommended_crops"].values():
+                if compute_crop_box(box, *source_size)[2] ** 2 > MAX_PROJECT_PIXELS:
+                    raise InvalidProject("クロップ画像が大きすぎます")
+            build_bg_and_crops(st, staged)
+    else:
+        st["width"], st["height"] = 0, 0
+
+    with (staged / "project.json").open("w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, indent=2, allow_nan=False)
+    return st
+
+
+def import_project_zip(archive):
+    workspace = Path(PROJ_DIR)
+    staging_root = Path(tempfile.mkdtemp(prefix=".l2d-import-", dir=workspace.parent))
+    staged = staging_root / "project"
+    backup = staging_root / "previous"
+    installed = False
+    try:
+        staged.mkdir()
+        for dirname in PROJECT_IMAGE_DIRS:
+            (staged / dirname).mkdir()
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                entries = zf.infolist()
+                if len(entries) > 4096 or sum(info.file_size for info in entries) > MAX_ZIP_EXPANDED_SIZE:
+                    raise InvalidProject("ZIP展開後のサイズまたはファイル数が上限を超えています")
+                seen = set()
+                for info in entries:
+                    name = info.orig_filename
+                    if info.is_dir() and name in {d + "/" for d in PROJECT_IMAGE_DIRS}:
+                        continue
+                    mode = stat.S_IFMT(info.external_attr >> 16)
+                    if (not project_zip_file(name) or name.casefold() in seen
+                            or mode not in (0, stat.S_IFREG) or info.flag_bits & 1):
+                        raise InvalidProject("ZIP内に対応していないファイルがあります")
+                    seen.add(name.casefold())
+                    limit = 4 * 1024**2 if name == "project.json" else 300 * 1024**2
+                    if info.file_size > limit:
+                        raise InvalidProject("ZIP内のファイルが大きすぎます")
+                    with zf.open(info) as src, (staged / name).open("xb") as dst:
+                        shutil.copyfileobj(src, dst)
+            if "project.json" not in seen:
+                raise InvalidProject("有効なプロジェクトZIPではありません (project.json が見つかりません)")
+            st = validate_zip_project(staged)
+        except InvalidProject:
+            raise
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, Image.DecompressionBombError):
+            raise InvalidProject("ZIP内のプロジェクト設定または画像を読み込めませんでした") from None
+
+        workspace.rename(backup)
+        try:
+            staged.rename(workspace)
+        except OSError:
+            backup.rename(workspace)
+            raise
+        installed = True
+        PREVIEW_CACHE.clear()
+        return st
+    finally:
+        # If moving the backup back also failed, keep it available for recovery.
+        if installed or not backup.exists():
+            shutil.rmtree(staging_root, ignore_errors=True)
 
 
 def pil_to_b64_png(img: Image.Image) -> str:
@@ -591,8 +771,6 @@ def call_gemini_json(api_key: str, model: str, prompt: str, img: Image.Image, te
     # Downscale large images to max 1024px for fast planner upload (original resolution untouched)
     plan_img = img.copy()
     plan_img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
-    print(f"[AI PLAN] Calling {model} (image={plan_img.size}) ...", flush=True)
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
         "contents": [{
             "parts": [
@@ -605,66 +783,82 @@ def call_gemini_json(api_key: str, model: str, prompt: str, img: Image.Image, te
             "responseMimeType": "application/json",
         },
     }
-    r = requests.post(url, json=payload, timeout=180)
-    if r.status_code != 200:
-        print(f"[AI PLAN] Error {r.status_code}: {r.text[:300]}", flush=True)
-        raise RuntimeError(f"Gemini API Error ({r.status_code}): {r.text[:500]}")
-    data = r.json()
-    parts = data["candidates"][0]["content"]["parts"]
+    candidate = request_gemini(api_key, model, payload, timeout=180)
+    parts = (candidate.get("content") or {}).get("parts") or []
     text = "".join(p.get("text", "") for p in parts if "text" in p).strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else text[3:]
         if text.endswith("```"):
             text = text[:-3].strip()
-    parsed = json.loads(text)
-    print(f"[AI PLAN] Done! layers={len(parsed.get('layers_front_to_back', []))}", flush=True)
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        raise GeminiError("Gemini APIから有効な設計データが返されませんでした") from None
+    if not isinstance(parsed, dict):
+        raise GeminiError("Gemini APIから有効な設計データが返されませんでした")
     return parsed
 
 
-class SafetyBlockError(RuntimeError):
-    def __init__(self, reason: str, message: str = ""):
-        self.reason = reason
-        super().__init__(message or f"安全フィルタにより生成がブロックされました ({reason})")
+class GeminiError(RuntimeError):
+    pass
 
 
-NEUTRAL_TERM_REPLACEMENTS = [
-    (r"\bbare\s+upper\s+thigh\b", "upper leg segment"),
-    (r"\bbare\s+thigh\b", "upper leg segment"),
-    (r"\bbare\s+shin\b", "lower leg shin segment"),
-    (r"\bbare\s+skin\b", "character limb segment"),
-    (r"\bbare\b", ""),
-    (r"\bthigh\s+garter\s+harness\b", "decorative leg strap accessory"),
-    (r"\bgarter\s+harness\b", "decorative leg strap accessory"),
-    (r"\bgarter\s+belt\b", "decorative leg band accessory"),
-    (r"\bgarter\s+straps?\b", "decorative leg strap"),
-    (r"\bgarter\b", "decorative leg band"),
-    (r"\bsuspender\s+straps?\b", "decorative straps"),
-    (r"\bsuspenders?\b", "strap"),
-    (r"\bharness\b", "strap accessory"),
-    (r"\bunderside\s+cavity\b", "inner back fabric"),
-    (r"\binterior\s+underside\b", "inner back fabric"),
-    (r"\bupper\s+thighs?\b", "upper leg segment"),
-    (r"\bthighs?\b", "upper leg"),
-    (r"\bbehind\s+the\s+white\s+petticoat\s+and\s+front\s+skirt\b", "with a small top overlap margin for 2D rigging"),
-    (r"\bbehind\s+the\s+white\s+petticoat\b", "with a small top overlap margin for 2D rigging"),
-    (r"\bbehind\s+the\s+front\s+skirt\b", "with a small top overlap margin for 2D rigging"),
-    (r"\bfishnet\s+stockings?\b", "mesh legwear"),
-    (r"\bstockings?\b", "legwear"),
-]
+class SafetyBlockError(GeminiError):
+    pass
 
 
-def neutralize_rigging_text(text: str) -> str:
-    out = text or ""
-    for pat, rep in NEUTRAL_TERM_REPLACEMENTS:
-        out = re.sub(pat, rep, out, flags=re.IGNORECASE)
-    out = re.sub(r"\b(\w+)(\s+\1)+\b", r"\1", out, flags=re.IGNORECASE)
-    out = re.sub(r"\s{2,}", " ", out).strip()
-    return out
+SAFETY_REASONS = {
+    "SAFETY", "IMAGE_SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT",
+    "IMAGE_PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_RECITATION",
+    "MODEL_ARMOR",
+}
+
+
+def request_gemini(api_key, model, payload, timeout, attempts=1):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
+        raise GeminiError("GeminiモデルIDの形式が無効です")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    for attempt in range(attempts):
+        try:
+            response = requests.post(
+                url, headers={"x-goog-api-key": api_key}, json=payload,
+                timeout=timeout, allow_redirects=False,
+            )
+        except requests.RequestException:
+            error = "Gemini APIに接続できませんでした"
+        else:
+            try:
+                data = response.json()
+            except ValueError:
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            feedback = data.get("promptFeedback") or {}
+            reason = feedback.get("blockReason")
+            candidates = data.get("candidates") or []
+            candidate = candidates[0] if candidates else {}
+            finish_reason = candidate.get("finishReason")
+            if reason and reason != "BLOCK_REASON_UNSPECIFIED":
+                label = reason if reason in SAFETY_REASONS else "PROMPT_BLOCKED"
+                raise SafetyBlockError(f"Geminiがリクエストをブロックしました ({label})")
+            if finish_reason in SAFETY_REASONS:
+                raise SafetyBlockError(f"Geminiが出力をブロックしました ({finish_reason})")
+
+            status = response.status_code
+            if status == 200:
+                if not candidate:
+                    raise GeminiError("Gemini APIから生成候補が返されませんでした")
+                return candidate
+            error = f"Gemini APIリクエストに失敗しました (HTTP {status})"
+            if status not in (429, 500, 502, 503, 504):
+                raise GeminiError(error)
+        if attempt + 1 < attempts:
+            time.sleep(4 * (attempt + 1))
+    raise GeminiError(error)
 
 
 def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image, aspect: str,
                       resolution: str = "orig", temperature: float = 0.25) -> Image.Image:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     img_cfg = {"aspectRatio": aspect}
     if resolution in ("1K", "2K", "4K", "8K"):
         img_cfg["imageSize"] = resolution
@@ -683,49 +877,16 @@ def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image, a
         },
     }
 
-    last_err = None
-    for attempt in range(3):
-        try:
-            r = requests.post(url, json=payload, timeout=240)
-            if r.status_code == 400 and "imageSize" in r.text and "imageSize" in img_cfg:
-                del payload["generationConfig"]["imageConfig"]["imageSize"]
-                r = requests.post(url, json=payload, timeout=240)
-            if r.status_code in (429, 500, 502, 503, 504):
-                wait = 4 * (attempt + 1)
-                print(f"[GEN] Transient HTTP {r.status_code}, retrying in {wait}s ({attempt+1}/3)...", flush=True)
-                last_err = RuntimeError(f"Gemini API Error ({r.status_code}): {r.text[:400]}")
-                time.sleep(wait)
-                continue
-            if r.status_code != 200:
-                raise RuntimeError(f"Gemini API Error ({r.status_code}): {r.text[:500]}")
-            data = r.json()
-            pf = data.get("promptFeedback") or {}
-            if pf.get("blockReason"):
-                raise SafetyBlockError(pf["blockReason"])
-            candidates = data.get("candidates") or []
-            if not candidates:
-                raise SafetyBlockError("NO_CANDIDATES", "APIから候補が返されませんでした（安全フィルタの可能性があります）")
-            cand = candidates[0]
-            finish_reason = cand.get("finishReason", "")
-            parts = (cand.get("content") or {}).get("parts") or []
-            for p in parts:
-                inline = p.get("inlineData") or p.get("inline_data")
-                if inline and inline.get("data"):
+    candidate = request_gemini(api_key, model, payload, timeout=240, attempts=3)
+    if candidate.get("finishReason") in (None, "STOP", "MAX_TOKENS"):
+        for part in (candidate.get("content") or {}).get("parts") or []:
+            inline = part.get("inlineData") or part.get("inline_data") or {}
+            if inline.get("data"):
+                try:
                     return Image.open(BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
-            if finish_reason and finish_reason not in ("STOP", "MAX_TOKENS"):
-                if "SAFETY" in finish_reason or "PROHIBITED" in finish_reason or "BLOCK" in finish_reason or finish_reason == "IMAGE_OTHER":
-                    raise SafetyBlockError(finish_reason)
-                last_err = RuntimeError(f"APIから画像が返されませんでした (finishReason={finish_reason})")
-            else:
-                last_err = RuntimeError("APIから画像が返されませんでした")
-        except SafetyBlockError:
-            raise
-        except requests.RequestException as e:
-            wait = 4 * (attempt + 1)
-            print(f"[GEN] Network error ({e}), retrying in {wait}s ({attempt+1}/3)...", flush=True)
-            last_err = e
-            time.sleep(wait)
-    raise last_err or RuntimeError("画像生成に失敗しました")
+                except (OSError, ValueError):
+                    raise GeminiError("Gemini APIから返された画像を読み込めませんでした") from None
+    raise GeminiError("Gemini APIから画像が返されませんでした")
 
 
 def decode_data_url(data_url: str) -> bytes:
@@ -823,7 +984,25 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b"{}"
         return json.loads(raw.decode("utf-8"))
 
+    def allow_local_request(self):
+        port = self.server.server_port
+        host = self.headers.get("Host", "").lower()
+        allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            allowed_hosts.update(("127.0.0.1", "localhost"))
+        origin = self.headers.get("Origin")
+        if (host in allowed_hosts and origin in (None, f"http://{host}")
+                and self.headers.get("Sec-Fetch-Site") not in ("cross-site", "same-site")):
+            return True
+        self.send_json({"ok": False, "error": "ローカルGUIからアクセスしてください"}, 403)
+        return False
+
     def do_GET(self):
+        if self.allow_local_request():
+            with PROJECT_LOCK:
+                self.handle_get()
+
+    def handle_get(self):
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -880,16 +1059,16 @@ class Handler(BaseHTTPRequestHandler):
             safe_name = sanitize_project_id(proj_name)
             buf = BytesIO()
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+                if not os.path.isfile(STATE_PATH):
+                    zf.writestr("project.json", json.dumps(st, ensure_ascii=False))
                 for root, dirs, files in os.walk(PROJ_DIR):
                     rel_root = os.path.relpath(root, PROJ_DIR)
                     # Skip thumbs cache directory
                     dirs[:] = [d for d in dirs if d != "thumbs"]
                     for fn in files:
-                        if fn.lower().endswith(".psd"):
-                            continue
-                        full_path = os.path.join(root, fn)
                         arcname = fn if rel_root == "." else os.path.join(rel_root, fn).replace("\\", "/")
-                        zf.write(full_path, arcname)
+                        if project_zip_file(arcname):
+                            zf.write(os.path.join(root, fn), arcname)
             self.send_bytes(buf.getvalue(), "application/zip", filename=f"{safe_name}.l2dproj.zip")
             return
 
@@ -897,6 +1076,9 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             kind = qs.get("kind", [""])[0]
             lid = qs.get("id", [""])[0]
+            if kind in ("crop", "part", "part_zoom", "thumb") and not valid_image_id(lid):
+                self.send_json({"ok": False, "error": "画像IDが無効です"}, 400)
+                return
             if kind == "source":
                 fpath = os.path.join(PROJ_DIR, "source.png")
             elif kind == "source_bg":
@@ -964,42 +1146,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if self.allow_local_request():
+            with PROJECT_LOCK:
+                self.handle_post()
+
+    def handle_post(self):
         parsed = urlparse(self.path)
         path = parsed.path
 
         try:
             if path == "/api/project/import_zip":
-                length = int(self.headers.get("Content-Length", "0"))
-                if length <= 0:
-                    self.send_json({"ok": False, "error": "ZIPファイルが空です"}, 400)
+                raw_length = self.headers.get("Content-Length", "")
+                if not raw_length.isdecimal() or len(raw_length) > 10 or int(raw_length) == 0:
+                    raise InvalidProject("ZIPファイルのサイズが無効です")
+                length = int(raw_length)
+                if length > MAX_ZIP_SIZE:
+                    self.send_json({"ok": False, "error": "ZIPファイルが大きすぎます (上限512 MiB)"}, 413)
                     return
-                raw_zip = self.rfile.read(length)
-                with zipfile.ZipFile(BytesIO(raw_zip), "r") as zf:
-                    names = zf.namelist()
-                    if "project.json" not in names:
-                        self.send_json({"ok": False, "error": "有効なプロジェクトZIPではありません (project.json が見つかりません)"}, 400)
-                        return
-                    clear_working_project()
-                    proj_abs = os.path.abspath(PROJ_DIR)
-                    for info in zf.infolist():
-                        if info.is_dir():
-                            continue
-                        norm = info.filename.replace("\\", "/").lstrip("/")
-                        if ".." in norm.split("/"):
-                            continue
-                        dest = os.path.abspath(os.path.join(proj_abs, norm))
-                        if not dest.startswith(proj_abs + os.sep):
-                            continue
-                        os.makedirs(os.path.dirname(dest), exist_ok=True)
-                        with zf.open(info, "r") as src_f, open(dest, "wb") as dst_f:
-                            shutil.copyfileobj(src_f, dst_f)
-                st = load_state()
-                if st.get("source_exists") and not os.path.exists(os.path.join(PROJ_DIR, "source_bg.png")):
-                    build_bg_and_crops(st)
-                self.send_json({"ok": True, "name": st.get("project_name", ""), "id": st.get("project_id", "")})
+                with tempfile.TemporaryFile(mode="w+b") as archive:
+                    while length:
+                        chunk = self.rfile.read(min(length, 1024**2))
+                        if not chunk:
+                            raise InvalidProject("ZIPファイルが途中で終了しました")
+                        archive.write(chunk)
+                        length -= len(chunk)
+                    st = import_project_zip(archive)
+                self.send_json({"ok": True, "name": st["project_name"], "id": st["project_id"]})
                 return
 
             body = self.read_json_body()
+            if path in ("/api/generate_part", "/api/split_part", "/api/clear_part_image", "/api/upload_part_image"):
+                if not valid_image_id(body.get("id")):
+                    raise InvalidProject("レイヤーIDが無効です")
 
             if path == "/api/project/new":
                 clear_working_project()
@@ -1119,9 +1297,6 @@ class Handler(BaseHTTPRequestHandler):
 
                 st = load_state()
                 orig_img = Image.open(src_path).convert("RGBA")
-                if not os.path.exists(orig_path):
-                    orig_img.save(orig_path)
-
                 bg_hex = st.get("chroma_key_hex", "#00FF00")
                 bg_rgb = hex_to_rgb(bg_hex)
                 w, h = orig_img.size
@@ -1132,6 +1307,8 @@ class Handler(BaseHTTPRequestHandler):
                 prompt = TEMPLATE_APOSE.format(bg_hex=bg_hex)
                 gen_rgb = call_gemini_image(api_key, image_model, prompt, ref_bg, aspect, resolution, temperature=0.3)
 
+                if not os.path.exists(orig_path):
+                    orig_img.save(orig_path)
                 gen_rgb.save(os.path.join(RAW_OUT_DIR, "source_apose_raw.png"))
                 tw, th = get_target_canvas_size(st, resolution)
                 resized = np.array(gen_rgb.resize((tw, th), Image.Resampling.LANCZOS))
@@ -1164,6 +1341,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/update_state":
                 st = load_state()
                 if "layers" in body:
+                    validate_layers(body["layers"])
                     st["layers"] = body["layers"]
                 if "chroma_key_hex" in body:
                     st["chroma_key_hex"] = body["chroma_key_hex"]
@@ -1172,6 +1350,7 @@ class Handler(BaseHTTPRequestHandler):
                 if "smart_res" in body:
                     st["smart_res"] = bool(body["smart_res"])
                 if "recommended_crops" in body:
+                    validate_crops(body["recommended_crops"])
                     st["recommended_crops"] = body["recommended_crops"]
                 save_state(st)
                 if st.get("source_exists"):
@@ -1274,6 +1453,8 @@ class Handler(BaseHTTPRequestHandler):
                         "visible": True,
                         "opacity": 255,
                     })
+                validate_layers(layers)
+                validate_crops(st["recommended_crops"])
                 st["layers"] = layers
                 save_state(st)
                 build_bg_and_crops(st)
@@ -1324,62 +1505,24 @@ class Handler(BaseHTTPRequestHandler):
                 api_size = choose_api_image_size(target_long, resolution, blend, smart_res)
                 print(f"[GEN] {lid} ({layer['name_jp']}) crop={crop_key} target={target_long}px -> api_size={api_size}", flush=True)
 
-                def build_prompt(task_str, inpaint_str, neutral_prefix=False):
-                    if blend == "multiply":
-                        p = TEMPLATE_MULTIPLY.format(task=task_str)
-                    elif blend in ("add", "screen"):
-                        p = TEMPLATE_ADD.format(task=task_str)
-                    else:
-                        p = TEMPLATE_NORMAL.format(
-                            task=task_str,
-                            bg_hex=bg_hex,
-                            inpaint=inpaint_str,
-                        )
-                    if neutral_prefix:
-                        p = (
-                            "CONTEXT: All-ages 2D anime game character sprite-sheet asset separation for Live2D Cubism animation rigging.\n"
-                            + p
-                        )
-                    return p
-
-                prompt = build_prompt(layer["part_task"], layer.get("inpaint_instruction", ""))
-                fallback_used = None
-                try:
-                    gen_rgb = call_gemini_image(api_key, image_model, prompt, ref_img, aspect, api_size, temperature=temperature)
-                except SafetyBlockError as se:
-                    print(f"[GEN] {lid} blocked ({se.reason}); retrying with neutral 2D-rigging wording...", flush=True)
-                    safe_task = neutralize_rigging_text(layer["part_task"])
-                    safe_inpaint = neutralize_rigging_text(layer.get("inpaint_instruction", ""))
-                    safe_prompt = build_prompt(safe_task, safe_inpaint, neutral_prefix=True)
-                    try:
-                        gen_rgb = call_gemini_image(api_key, image_model, safe_prompt, ref_img, aspect, api_size, temperature=temperature)
-                        fallback_used = "neutral_prompt"
-                    except SafetyBlockError as se2:
-                        if box is not None and full_bg is not None:
-                            print(f"[GEN] {lid} still blocked on crop ({se2.reason}); retrying with full_body context...", flush=True)
-                            fb_aspect = "9:16" if h > w * 1.4 else ("16:9" if w > h * 1.4 else "1:1")
-                            fb_size = choose_api_image_size(max(tw, th), resolution, blend, smart_res)
-                            try:
-                                gen_rgb = call_gemini_image(api_key, image_model, safe_prompt, full_bg, fb_aspect, fb_size, temperature=temperature)
-                                box = None
-                                api_size = fb_size
-                                fallback_used = "full_body_neutral"
-                            except SafetyBlockError as se3:
-                                raise RuntimeError(
-                                    f"Geminiの安全フィルタにより生成がブロックされました ({se3.reason})。\n"
-                                    "対策: 右パネルの PART_TASK を中立的な表現（例: 'upper leg segment and decorative black strap'）に変更するか、"
-                                    "手動で切り出したPNGを右下のドロップ領域から読み込んでください。"
-                                )
-                        else:
-                            raise RuntimeError(
-                                f"Geminiの安全フィルタにより生成がブロックされました ({se2.reason})。\n"
-                                "対策: 右パネルの PART_TASK を中立的な表現に変更するか、手動で切り出したPNGを右下のドロップ領域から読み込んでください。"
-                            )
+                if blend == "multiply":
+                    prompt = TEMPLATE_MULTIPLY.format(task=layer.get("part_task", ""))
+                elif blend in ("add", "screen"):
+                    prompt = TEMPLATE_ADD.format(task=layer.get("part_task", ""))
+                else:
+                    prompt = TEMPLATE_NORMAL.format(
+                        task=layer.get("part_task", ""),
+                        bg_hex=bg_hex,
+                        inpaint=layer.get("inpaint_instruction", ""),
+                    )
+                gen_rgb = call_gemini_image(
+                    api_key, image_model, prompt, ref_img, aspect, api_size, temperature=temperature,
+                )
 
                 gen_rgb.save(os.path.join(RAW_OUT_DIR, f"{lid}.png"))
                 out_rgba = process_generated_to_canvas(gen_rgb, tw, th, box, blend, bg_hex)
                 out_rgba.save(os.path.join(PARTS_OUT_DIR, f"{lid}.png"))
-                self.send_json({"ok": True, "id": lid, "size": [tw, th], "api_size": api_size, "fallback": fallback_used})
+                self.send_json({"ok": True, "id": lid, "size": [tw, th], "api_size": api_size})
                 return
 
             if path == "/api/split_part":
@@ -1449,8 +1592,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
 
                 # Hide original parent as non-destructive backup and insert sub-layers right above it
+                layers = st["layers"][:idx] + new_layers + st["layers"][idx:]
+                validate_layers(layers)
                 parent["visible"] = False
-                st["layers"] = st["layers"][:idx] + new_layers + st["layers"][idx:]
+                st["layers"] = layers
                 save_state(st)
                 self.send_json({"ok": True, "created_ids": [l["id"] for l in new_layers]})
                 return
@@ -1535,9 +1680,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes(psd_bytes, "application/octet-stream", filename=fname)
                 return
 
-            self.send_json({"ok": False, "error": f"Unknown endpoint: {path}"}, 404)
-        except Exception as e:
-            self.send_json({"ok": False, "error": str(e)}, 500)
+            self.send_json({"ok": False, "error": "不明な操作です"}, 404)
+        except SafetyBlockError as e:
+            self.send_json({"ok": False, "error": str(e)}, 422)
+        except GeminiError as e:
+            self.send_json({"ok": False, "error": str(e)}, 502)
+        except InvalidProject as e:
+            self.send_json({"ok": False, "error": str(e)}, 400)
+        except Exception:
+            self.send_json({"ok": False, "error": "処理中にエラーが発生しました"}, 500)
 
 
 def process_generated_to_canvas(gen_rgb: Image.Image, w: int, h: int, box, blend: str, bg_hex: str) -> Image.Image:

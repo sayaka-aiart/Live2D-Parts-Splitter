@@ -4,7 +4,7 @@
 
 A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon` + `gemini-nano-banana-3`, etc.) to separate character illustrations into high-articulation Live2D parts and export them as a **layered `.psd` file with Japanese/UTF-8 layer names and blend modes (Normal / Multiply / Add / Screen)**.
 
-![Live2D Parts Separation & PSD Studio Screenshot](docs/screenshot.jpg)
+![Live2D Parts Separation & PSD Studio Screenshot](docs/screenshot.png)
 
 ## Key Features
 
@@ -16,10 +16,10 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
 - **AI Auto-Planning (`gemini-4-neon`) & Universal 43-Layer Preset**
   - Automatically designs a 40–70 layer high-articulation Live2D plan (front/back splits, fine eye/mouth/hair separation, Multiply cast shadows, and X-rotation wrap-around parts such as ears and inner linings)
   - Also includes a one-click 43-layer universal preset and manual layer add / reorder / delete
-- **High-Res Smart Generation (`gemini-nano-banana-3`) & Safety-Filter Auto-Fallback**
+- **High-Res Smart Generation (`gemini-nano-banana-3`)**
   - Supports `Original / 2K / 4K / 8K` output resolutions; Smart Resolution mode automatically generates small parts and soft shadows at `1K` to save API cost and time (toggleable)
   - Supports batch generation of ungenerated parts (with stop control), single-part regeneration, and image clearing
-  - Automatically retries with neutral 2D game-art rigging wording—and falls back to `full_body` context if needed—when a zoomed leg/outfit crop triggers a false-positive safety block
+  - Stops generation and displays the reason when Gemini reports a safety block
 - **Auto-Fit 1:1 Zoom Crops & Manual Adjustment**
   - Automatically calculates 4 square crop regions (`face_zoom`, `head_crop`, `upper_crop`, `lower_crop`) from the character's alpha bounding box
   - Supports square crop sizes larger than image width (up to 250%) with automatic chroma-key side padding, guaranteeing generous upper/lower body overlap and zero feet/waist cutoff even on tall standing illustrations with exact 1:1 pixel alignment
@@ -41,7 +41,9 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
 ### Launch
 1. Double-click `start_gui.bat` (or run `python gui_server.py`)
 2. Your browser opens automatically at `http://127.0.0.1:8765` (customizable via the `PORT` environment variable)
-3. Enter your Gemini API key from Google AI Studio in the top header bar (stored only in browser `localStorage` and never committed to Git; the `GEMINI_API_KEY` environment variable is also supported)
+3. Enter your Gemini API key in the top bar. The page keeps the key until it closes or reloads. Leave the field blank to use the `GEMINI_API_KEY` environment variable instead.
+
+Project ZIPs contain the source illustration, part images, and layer settings. The app validates the archive and its images before replacing the current project. The ZIP limit is 512 MiB compressed and 1 GiB uncompressed.
 
 ## File Structure
 - `gui_server.py` — Local HTTP server, Gemini REST API integration, project management, and crop engine
@@ -51,3 +53,7 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
 - `install_sdk.bat` — Helper batch script to install Python dependencies
 - `generate_with_api.py` — CLI batch generation script (`google-genai` SDK version)
 - `live2d_prompts.md` — Comprehensive Live2D parts separation prompt guide
+
+## License
+
+The source code is available under the [MIT License](LICENSE). The license excludes the character illustration shown in the screenshot.

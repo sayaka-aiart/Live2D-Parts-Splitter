@@ -4,7 +4,7 @@
 
 Gemini API（`gemini-4-neon` + `gemini-nano-banana-3` 等）を活用して、立ち絵イラストを高稼働 Live2D 向けにパーツ分けし、**日本語レイヤー名・ブレンドモード（通常 / 乗算 / 加算 / スクリーン）付きの `.psd` ファイル** として書き出せるローカル GUI ツール＆プロンプト集です。
 
-![Live2D Parts Separation & PSD Studio スクリーンショット](docs/screenshot.jpg)
+![Live2D Parts Separation & PSD Studio スクリーンショット](docs/screenshot.png)
 
 ## 主な機能
 
@@ -16,10 +16,10 @@ Gemini API（`gemini-4-neon` + `gemini-nano-banana-3` 等）を活用して、�
 - **AI自動設計（`gemini-4-neon`）& 汎用43層プリセット**
   - 任意の立ち絵から前後分割・目/口/髪細分化・乗算影・X回転回り込みパーツ（耳・裏地など）を含む 40〜70 層の構成を自動設計
   - 汎用高稼働43層プリセットのワンクリック読込、レイヤーの手動追加・並び替え・削除にも対応
-- **高解像度・スマート節約生成（`gemini-nano-banana-3`）& 安全フィルタ自動フォールバック**
+- **高解像度・スマート節約生成（`gemini-nano-banana-3`）**
   - `元サイズ / 2K / 4K / 8K` 対応。小さいパーツや影は自動で `1K` 生成にして API コストと時間を節約（ON/OFF 切替可）
   - 未生成パーツの一括生成（途中停止対応）・単体再生成・画像クリアに対応
-  - 脚や衣装パーツ等で安全フィルタに誤判定された場合、2Dゲーム素材向け中立表現への自動言い換え → `full_body` コンテキストでの自動再試行を実行
+  - Gemini が安全上の理由でブロックした場合は、理由を表示して生成を停止
 - **1:1 拡大クロップ自動フィット & 手動調整**
   - キャラの描画範囲から 4 領域（`face_zoom` / `head_crop` / `upper_crop` / `lower_crop`）を自動算出
   - 縦長立ち絵でも左右にクロマキー余白を補うことで、上半身・下半身に広いオーバーラップを確保しつつ足先まで見切れずに 1px ズレなく貼り戻し可能
@@ -41,7 +41,9 @@ Gemini API（`gemini-4-neon` + `gemini-nano-banana-3` 等）を活用して、�
 ### 起動方法
 1. `start_gui.bat` をダブルクリック（または `python gui_server.py`）
 2. ブラウザで `http://127.0.0.1:8765` が自動で開きます（環境変数 `PORT` でポート変更可）
-3. 画面上部の入力欄に Google AI Studio の Gemini API キーを入力して利用します（APIキーはブラウザの `localStorage` のみに保存され、Git 管理対象には含まれません。環境変数 `GEMINI_API_KEY` も利用可能です）
+3. 画面上部に Gemini API キーを入力します。入力したキーはページを開いている間だけ保持します。環境変数 `GEMINI_API_KEY` を使う場合は入力欄を空にしてください。
+
+プロジェクトZIPには元イラスト・パーツ画像・レイヤー設定が含まれます。読み込み時はZIP内の形式と画像を検証してから作業中のプロジェクトを切り替えます。圧縮済みZIPの上限は512 MiB、展開後の上限は1 GiBです。
 
 ## ファイル構成
 - `gui_server.py` — ローカル Web サーバー・Gemini REST API 連携・プロジェクト管理・クロップ処理
@@ -51,3 +53,7 @@ Gemini API（`gemini-4-neon` + `gemini-nano-banana-3` 等）を活用して、�
 - `install_sdk.bat` — 必要ライブラリ導入用バッチ
 - `generate_with_api.py` — CLI バッチ実行スクリプト（`google-genai` SDK 版）
 - `live2d_prompts.md` — 汎用・高稼働 Live2D パーツ分けプロンプト完全ガイド
+
+## ライセンス
+
+ソースコードは [MITライセンス](LICENSE) で提供します。スクリーンショット内のキャラクターイラストはこのライセンスの対象外です。
