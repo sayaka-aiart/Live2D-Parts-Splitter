@@ -211,6 +211,16 @@
     background: rgba(124, 108, 255, 0.16);
     border-color: var(--accent);
   }
+  .layer-item.dragging { opacity: 0.45; }
+  .layer-item.drop-before { box-shadow: inset 0 2px var(--accent); }
+  .layer-item.drop-after { box-shadow: inset 0 -2px var(--accent); }
+  .layer-drag-handle {
+    flex: 0 0 auto;
+    color: var(--muted);
+    cursor: grab;
+    user-select: none;
+  }
+  .layer-drag-handle:active { cursor: grabbing; }
   .thumb {
     width: 30px;
     height: 30px;
@@ -956,8 +966,9 @@ function renderLayerList() {
 
     const thumbSrc = l.has_image ? thumbUrl(l.id) : "";
     div.innerHTML = `
+      <span class="layer-drag-handle" draggable="true" aria-hidden="true" title="ドラッグで前後を移動">⠿</span>
       <input type="checkbox" ${l.visible !== false ? "checked" : ""} data-action="visibility" title="表示/非表示" />
-      ${thumbSrc ? `<img class="thumb" src="${thumbSrc}" />` : `<div class="thumb"></div>`}
+      ${thumbSrc ? `<img class="thumb" draggable="false" src="${thumbSrc}" />` : `<div class="thumb"></div>`}
       <div class="layer-info">
         <div class="layer-name">${escapeHtml(l.name_jp)}</div>
         <div class="layer-meta">
@@ -999,7 +1010,10 @@ function updatePartImages(ids, hasImage = true) {
       thumb.replaceWith(replacement);
       thumb = replacement;
     }
-    if (hasImage) thumb.src = thumbUrl(layer.id);
+    if (hasImage) {
+      thumb.draggable = false;
+      thumb.src = thumbUrl(layer.id);
+    }
     row.querySelector(".dot").classList.toggle("ok", hasImage);
     row.querySelector(".dot").classList.toggle("empty", !hasImage);
   }
@@ -1086,12 +1100,13 @@ async function regeneratePartById(id) {
 }
 
 async function splitSelectedPart(autoGenerate) {
-  if (!selectedId) return;
+  if (!selectedId || batchRunning) return;
   const parent = state.layers.find(x => x.id === selectedId);
   if (!parent || !parent.has_image) {
     alert("先にこのパーツの画像を生成してから分割してください。");
     return;
   }
+  if (autoGenerate && !document.getElementById("batchParallel").reportValidity()) return;
   const rawNames = document.getElementById("splitNames").value.trim();
   const manual_names = rawNames ? rawNames.split(/[,、\n]+/).map(s => s.trim()).filter(Boolean) : [];
   showLoading(`「${parent.name_jp}」の分割レイヤーを設計中...`);
@@ -1112,23 +1127,8 @@ async function splitSelectedPart(autoGenerate) {
     await fetchState();
 
     if (autoGenerate && createdIds.length > 0) {
-      for (let i = 0; i < createdIds.length; i++) {
-        const cid = createdIds[i];
-        const cl = state.layers.find(x => x.id === cid);
-        showLoading(`分割パーツ生成中 (${i + 1}/${createdIds.length}): ${cl ? cl.name_jp : cid}`);
-        await api("/api/generate_part", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: cid,
-            ...imageGenerationOptions(),
-          }),
-        });
-        updatePartImages([cid]);
-        refreshComposite().catch(showPreviewError);
-      }
-      await refreshComposite();
-      setStatus(`「${parent.name_jp}」を ${createdIds.length} パーツに分割・生成しました！（元レイヤーは非表示で保護済み）`);
+      hideLoading();
+      await batchGenerate(createdIds);
     } else {
       await refreshComposite();
       setStatus(`「${parent.name_jp}」の分割レイヤーを ${createdIds.length} 個作成しました。`);
@@ -1195,14 +1195,83 @@ async function toggleVis(id, vis) {
   await refreshComposite().catch(showPreviewError);
 }
 
-async function moveLayer(idx, dir) {
-  const ni = idx + dir;
-  if (ni < 0 || ni >= state.layers.length) return;
-  const tmp = state.layers[idx];
-  state.layers[idx] = state.layers[ni];
-  state.layers[ni] = tmp;
+function moveLayer(idx, dir) {
+  return reorderLayer(idx, idx + dir);
+}
+
+async function reorderLayer(from, to) {
+  if (batchRunning || from < 0 || to < 0 || to >= state.layers.length || from === to) return;
+  const [layer] = state.layers.splice(from, 1);
+  state.layers.splice(to, 0, layer);
   renderLayerList();
-  await persistLayers(true);
+  try {
+    await persistLayers();
+  } catch (e) {
+    await fetchState().catch(() => {});
+    setStatus("レイヤー順の保存に失敗しました: " + e.message);
+    return;
+  }
+  await refreshComposite().catch(showPreviewError);
+}
+
+function setupLayerReordering() {
+  const list = document.getElementById("layerList");
+  let draggedRow = null;
+  let dropRow = null;
+
+  function clearDropMarker() {
+    dropRow?.classList.remove("drop-before", "drop-after");
+    dropRow = null;
+  }
+
+  function endDrag() {
+    clearDropMarker();
+    draggedRow?.classList.remove("dragging");
+    draggedRow = null;
+  }
+
+  function isAfter(event, row) {
+    const bounds = row.getBoundingClientRect();
+    return event.clientY >= bounds.top + bounds.height / 2;
+  }
+
+  list.addEventListener("dragstart", event => {
+    const handle = event.target.closest(".layer-drag-handle");
+    if (!handle || batchRunning) return;
+    draggedRow = handle.closest(".layer-item");
+    event.dataTransfer.setData("text/plain", draggedRow.dataset.layerId);
+    event.dataTransfer.effectAllowed = "move";
+    draggedRow.classList.add("dragging");
+  });
+  function markDropTarget(event) {
+    if (!draggedRow || batchRunning) return;
+    const row = event.target.closest(".layer-item");
+    clearDropMarker();
+    if (!row || row === draggedRow) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    dropRow = row;
+    row.classList.add(isAfter(event, row) ? "drop-after" : "drop-before");
+  }
+  list.addEventListener("dragenter", markDropTarget);
+  list.addEventListener("dragover", markDropTarget);
+  list.addEventListener("dragleave", event => {
+    if (!list.contains(event.relatedTarget)) clearDropMarker();
+  });
+  list.addEventListener("drop", event => {
+    if (!draggedRow) return;
+    event.preventDefault();
+    const sourceId = draggedRow.dataset.layerId;
+    const row = event.target.closest(".layer-item");
+    endDrag();
+    if (!row || row.dataset.layerId === sourceId) return;
+    const from = state.layers.findIndex(layer => layer.id === sourceId);
+    const target = state.layers.findIndex(layer => layer.id === row.dataset.layerId);
+    if (from < 0 || target < 0) return;
+    const insertion = target + Number(isAfter(event, row));
+    reorderLayer(from, insertion - Number(from < insertion));
+  });
+  list.addEventListener("dragend", endDrag);
 }
 
 async function deleteLayer(idx) {
@@ -1580,7 +1649,7 @@ function setBatchControls(running) {
   document.querySelectorAll("[data-batch-lock]").forEach(node => { node.inert = running; });
 }
 
-async function batchGenerate() {
+async function batchGenerate(layerIds = null) {
   if (batchRunning) return;
   const parallel = document.getElementById("batchParallel");
   if (!parallel.reportValidity()) return;
@@ -1588,6 +1657,7 @@ async function batchGenerate() {
     parallel: parallel.valueAsNumber,
     ...imageGenerationOptions(),
   };
+  if (layerIds) options.layer_ids = layerIds;
   setBatchControls(true);
   try {
     const { batch } = await api("/api/batch/start", {
@@ -1595,9 +1665,11 @@ async function batchGenerate() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(options),
     });
+    if (layerIds && batch.running) refreshComposite().catch(showPreviewError);
     await watchBatch(batch);
   } catch (e) {
-    setStatus("一括生成エラー: " + e.message);
+    if (layerIds) await refreshComposite().catch(showPreviewError);
+    setStatus((layerIds ? "分割パーツ生成" : "一括生成") + "エラー: " + e.message);
   } finally {
     activeBatchId = null;
     setBatchControls(false);
@@ -1606,6 +1678,7 @@ async function batchGenerate() {
 
 async function watchBatch(batch) {
   activeBatchId = batch.id;
+  const jobName = batch.scoped ? "分割パーツ生成" : "一括生成";
   const wrap = document.getElementById("progressWrap");
   const bar = document.getElementById("progressBar");
   const stop = document.getElementById("btnStop");
@@ -1624,11 +1697,11 @@ async function watchBatch(batch) {
     }
     stop.disabled = !batch.running || batch.stopping;
     if (!batch.running) {
-      const status = batch.error ? "一括生成を停止: " + batch.error
-        : batch.stopping ? "一括生成を停止しました" : "一括生成が完了しました";
+      const status = batch.error ? jobName + "を停止: " + batch.error
+        : batch.stopping ? jobName + "を停止しました" : jobName + "が完了しました";
       const summary = status + " (" + done + "/" + batch.total + " 件完了)";
       try {
-        if (done > 0) await refreshComposite();
+        if (done > 0 || batch.scoped) await refreshComposite();
         setStatus(summary);
       } catch (e) {
         setStatus(summary + "。プレビューの更新に失敗しました: " + e.message);
@@ -1636,7 +1709,7 @@ async function watchBatch(batch) {
       return;
     }
 
-    const label = batch.stopping ? "停止待ち" : "一括生成中";
+    const label = batch.stopping ? "停止待ち" : jobName + "中";
     const wait = !batch.stopping && batch.next_send_in > 0
       ? " / 次の送信枠まで " + batch.next_send_in + " 秒" : "";
     setStatus(label + " (" + done + "/" + batch.total + " 件完了、処理中 " + batch.active + " 件)" + wait);
@@ -1645,12 +1718,12 @@ async function watchBatch(batch) {
       batch = (await api("/api/batch/status")).batch;
     } catch {
       // A brief disconnect should not start a new job or unlock an active project.
-      setStatus("一括生成の状況を再確認中...");
+      setStatus(jobName + "の状況を再確認中...");
       await new Promise(resolve => setTimeout(resolve, 1250));
     }
   }
   await fetchState();
-  setStatus("一括生成の状況を取得できませんでした。");
+  setStatus(jobName + "の状況を取得できませんでした。");
 }
 
 async function stopBatch() {
@@ -2056,6 +2129,7 @@ function setupDrop(elId, cb) {
 }
 setupDrop("sourceDrop", handleSourceFile);
 setupDrop("partDrop", handlePartFile);
+setupLayerReordering();
 
 async function initializeGui() {
   await fetchState();

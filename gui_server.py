@@ -1328,8 +1328,11 @@ def prepare_part_reference(st, layer, resolution, smart_res, references, transpa
 
     frame = None
     if parent_id and os.path.isfile(parent_path):
-        ref_img, box = make_part_square_ref(parent_path, tw, th, bg_hex, transparent=transparent)
-        reference = pil_to_b64_png(ref_img)
+        cache_key = ("parent_part", parent_id, transparent, tw, th)
+        if cache_key not in references:
+            ref_img, box = make_part_square_ref(parent_path, tw, th, bg_hex, transparent=transparent)
+            references[cache_key] = (pil_to_b64_png(ref_img), box)
+        reference, box = references[cache_key]
         aspect = "1:1"
     else:
         cache_key = (crop_key if crop_settings else "full_body", transparent)
@@ -1451,10 +1454,11 @@ def acquire_batch_send_slot(stop_event, limit):
 
 
 class GenerationBatch:
-    def __init__(self, total, parallel):
+    def __init__(self, total, parallel, scoped=False):
         self.id = uuid4().hex
         self.total = total
         self.parallel = min(total, parallel)
+        self.scoped = scoped
         self.requests_per_minute = max(BASE_BATCH_REQUESTS_PER_MINUTE, parallel)
         self.completed = []
         self.active = 0
@@ -1488,7 +1492,7 @@ class GenerationBatch:
         return {
             "id": self.id, "total": self.total, "parallel": self.parallel, "completed": list(self.completed),
             "active": self.active, "running": self.running, "stopping": self.stop_event.is_set(),
-            "error": self.error, "next_send_in": next_send_in,
+            "error": self.error, "next_send_in": next_send_in, "scoped": self.scoped,
         }
 
     def run(self, st, layers, body):
@@ -1881,13 +1885,24 @@ class Handler(BaseHTTPRequestHandler):
                 st = load_state()
                 if not st.get("source_exists") or not os.path.isfile(os.path.join(PROJ_DIR, "source.png")):
                     raise InvalidProject("先にイラストをアップロードしてください")
+                candidates = st["layers"]
+                scoped = "layer_ids" in body
+                if scoped:
+                    layer_ids = body["layer_ids"]
+                    if (not isinstance(layer_ids, list) or not 1 <= len(layer_ids) <= len(candidates)
+                            or not all(valid_image_id(layer_id) for layer_id in layer_ids)):
+                        raise InvalidProject("生成対象のレイヤーIDが無効です")
+                    target_ids = set(layer_ids)
+                    candidates = [layer for layer in candidates if layer["id"] in target_ids]
+                    if len(candidates) != len(layer_ids):
+                        raise InvalidProject("生成対象のレイヤーが見つからないか、IDが重複しています")
                 layers = [
-                    layer for layer in st["layers"]
+                    layer for layer in candidates
                     if not os.path.isfile(os.path.join(PARTS_OUT_DIR, f"{layer['id']}.png"))
                 ]
                 if not layers:
                     raise InvalidProject("未生成のパーツはありません")
-                batch = GenerationBatch(len(layers), parallel)
+                batch = GenerationBatch(len(layers), parallel, scoped=scoped)
                 # The key stays in this thread's arguments. It never enters the batch status.
                 worker = threading.Thread(
                     target=batch.run, args=(st, layers, {**body, "api_key": api_key}), daemon=True,
