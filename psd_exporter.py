@@ -3,10 +3,13 @@ PSD書き出し & クロマキー/乗算影/加算ハイライト変換ユーテ
 Photoshop / CLIP STUDIO PAINT / Live2D Cubism 対応
 """
 
+import shutil
 import struct
+import tempfile
+from io import BytesIO
 import numpy as np
 import cv2
-from PIL import Image
+from PIL import Image, features
 
 BLEND_MODE_KEYS = {
     "normal": b"norm",
@@ -100,17 +103,10 @@ def composite_layers_rgba(layers_bottom_to_top, width: int, height: int) -> Imag
         blend = item.get("blend_mode", "normal")
         op = float(item.get("opacity", 255)) / 255.0
 
-        bounds = item.get("bounds")
+        bounds, sub_rgba = layer_crop(item)
         if bounds is None:
-            ys, xs = np.where(rgba[:, :, 3] > 0)
-            if not len(xs):
-                continue
-            y0, y1 = int(ys.min()), int(ys.max()) + 1
-            x0, x1 = int(xs.min()), int(xs.max()) + 1
-            sub_rgba = rgba[y0:y1, x0:x1]
-        else:
-            x0, y0, x1, y1 = bounds
-            sub_rgba = rgba
+            continue
+        x0, y0, x1, y1 = bounds
         sub_dst_rgb = dst_rgb[y0:y1, x0:x1]
         sub_dst_a = dst_a[y0:y1, x0:x1]
 
@@ -141,6 +137,42 @@ def composite_layers_rgba(layers_bottom_to_top, width: int, height: int) -> Imag
     return Image.fromarray(out, "RGBA")
 
 
+def layer_crop(item):
+    rgba = item["rgba"]
+    bounds = item.get("bounds")
+    if bounds is not None:
+        return bounds, rgba
+    alpha = rgba[:, :, 3]
+    rows = np.flatnonzero(alpha.any(axis=1))
+    if not len(rows):
+        return None, rgba[:0, :0]
+    cols = np.flatnonzero(alpha.any(axis=0))
+    x0, y0, x1, y1 = int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1
+    return (x0, y0, x1, y1), rgba[y0:y1, x0:x1]
+
+
+class PsdSizeError(ValueError):
+    pass
+
+
+def encode_layer_channel(channel):
+    if channel.size and features.check_codec("libtiff"):
+        # TIFF PackBits uses the same packets as PSD RLE. One row per strip
+        # lets libtiff encode the scanlines and supply their byte counts.
+        with BytesIO() as tiff:
+            Image.fromarray(channel).save(tiff, format="TIFF", compression="packbits", tiffinfo={278: 1})
+            with Image.open(tiff) as encoded:
+                offsets = encoded.tag_v2[273]
+                counts = encoded.tag_v2[279]
+                rows_per_strip = encoded.tag_v2[278]
+            if (rows_per_strip == 1 and len(counts) == channel.shape[0]
+                    and max(counts) <= 0xFFFF and sum(counts) + 2 * len(counts) < channel.nbytes):
+                with tiff.getbuffer() as data:
+                    rows = b"".join(data[start:start+length] for start, length in zip(offsets, counts))
+                return 1, struct.pack(f">{len(counts)}H", *counts) + rows
+    return 0, channel.tobytes()
+
+
 def write_psd(layers_bottom_to_top, width: int, height: int, output_path: str) -> Image.Image:
     """
     Adobe Photoshop PSD (Version 1, 8-bit RGBA) を書き出す。
@@ -169,88 +201,61 @@ def write_psd(layers_bottom_to_top, width: int, height: int, output_path: str) -
         return b"8BIMluni" + struct.pack(">I", len(data)) + data
 
     layer_records = bytearray()
-    channel_image_data = bytearray()
+    layer_count = 0
+    channels = ((-1, 3), (0, 0), (1, 1), (2, 2))
 
-    valid_layers = [l for l in layers_bottom_to_top if l.get("rgba") is not None]
+    def record_layers(channel_file):
+        nonlocal layer_count
+        for item in layers_bottom_to_top:
+            if item.get("rgba") is None:
+                continue
+            layer_count += 1
+            name = item["name"]
+            bounds, crop = layer_crop(item)
+            left, top, right, bottom = bounds or (0, 0, 0, 0)
+            layer_records.extend(struct.pack(">iiiiH", top, left, bottom, right, len(channels)))
+            for channel_id, idx in channels:
+                method, data = encode_layer_channel(crop[:, :, idx])
+                layer_records.extend(struct.pack(">hI", channel_id, len(data) + 2))
+                channel_file.write(struct.pack(">H", method))
+                channel_file.write(data)
 
-    for item in valid_layers:
-        name = item["name"]
-        rgba = item["rgba"]
-        blend_key = BLEND_MODE_KEYS.get(item.get("blend_mode", "normal"), b"norm")
-        opacity = int(np.clip(item.get("opacity", 255), 0, 255))
-        visible = item.get("visible", True)
-        flags = 0 if visible else 2  # bit 1 (0x02) = hidden
+            flags = 0 if item.get("visible", True) else 2
+            opacity = int(np.clip(item.get("opacity", 255), 0, 255))
+            blend_key = BLEND_MODE_KEYS.get(item.get("blend_mode", "normal"), b"norm")
+            layer_records.extend(b"8BIM" + blend_key)
+            layer_records.extend(struct.pack(">BBBB", opacity, 0, flags, 0))
+            extra = (b"\x00" * 8 + pack_pascal_string(name.encode("ascii", errors="replace"))
+                     + pack_unicode_name_block(name))
+            layer_records.extend(struct.pack(">I", len(extra)))
+            layer_records.extend(extra)
+            yield {**item, "rgba": crop, "bounds": bounds}
 
-        alpha = rgba[:, :, 3]
-        ys, xs = np.where(alpha > 0)
-        if len(xs) == 0:
-            top, left, bottom, right = 0, 0, 0, 0
-            crop = np.zeros((0, 0, 4), dtype=np.uint8)
-        else:
-            top, bottom = int(ys.min()), int(ys.max()) + 1
-            left, right = int(xs.min()), int(xs.max()) + 1
-            crop = rgba[top:bottom, left:right]
+    with tempfile.TemporaryFile() as channel_file:
+        comp_img = composite_layers_rgba(record_layers(channel_file), width, height)
+        layer_info_size = 2 + len(layer_records) + channel_file.tell()
+        padding = layer_info_size % 2
+        layer_info_size += padding
+        section_size = layer_info_size + 8
+        # A standard ResolutionInfo resource keeps the image resources section
+        # readable by Cubism, which rejects it when empty.
+        resolution_info = struct.pack(">IHHIHH", 72 << 16, 1, 1, 72 << 16, 1, 1)
+        resources = struct.pack(">4sH2xI", b"8BIM", 1005, len(resolution_info)) + resolution_info
+        if section_size + len(resources) + 40 + width * height * 4 > 2_000_000_000:
+            raise PsdSizeError("圧縮後もPSDが2GBを超えます。出力解像度を下げてください")
 
-        ch_order = [(-1, 3), (0, 0), (1, 1), (2, 2)]
-        ch_bytes_list = []
-        for ch_id, idx in ch_order:
-            if crop.size == 0:
-                ch_data = struct.pack(">H", 0)
-            else:
-                ch_data = struct.pack(">H", 0) + crop[:, :, idx].tobytes()
-            ch_bytes_list.append((ch_id, ch_data))
-
-        layer_records += struct.pack(">iiii", top, left, bottom, right)
-        layer_records += struct.pack(">H", len(ch_bytes_list))
-        for ch_id, ch_data in ch_bytes_list:
-            layer_records += struct.pack(">hI", ch_id, len(ch_data))
-            channel_image_data += ch_data
-
-        layer_records += b"8BIM" + blend_key
-        layer_records += struct.pack(">BBBB", opacity, 0, flags, 0)
-
-        ascii_name = name.encode("ascii", errors="replace")
-        extra = bytearray()
-        extra += struct.pack(">I", 0)
-        extra += struct.pack(">I", 0)
-        extra += pack_pascal_string(ascii_name, pad_to=4)
-        extra += pack_unicode_name_block(name)
-
-        layer_records += struct.pack(">I", len(extra))
-        layer_records += extra
-
-    layer_info = bytearray()
-    layer_info += struct.pack(">h", len(valid_layers))
-    layer_info += layer_records
-    layer_info += channel_image_data
-    if len(layer_info) % 2 == 1:
-        layer_info += b"\x00"
-
-    lm_section = bytearray()
-    lm_section += struct.pack(">I", len(layer_info))
-    lm_section += layer_info
-    lm_section += struct.pack(">I", 0)
-
-    comp_img = composite_layers_rgba(valid_layers, width, height)
-    comp_arr = np.array(comp_img)
-
-    with open(output_path, "wb") as f:
-        f.write(b"8BPS")
-        f.write(struct.pack(">H", 1))
-        f.write(b"\x00" * 6)
-        f.write(struct.pack(">H", 4))
-        f.write(struct.pack(">II", height, width))
-        f.write(struct.pack(">H", 8))
-        f.write(struct.pack(">H", 3))
-
-        f.write(struct.pack(">I", 0))
-        f.write(struct.pack(">I", 0))
-
-        f.write(struct.pack(">I", len(lm_section)))
-        f.write(lm_section)
-
-        f.write(struct.pack(">H", 0))
-        for idx in (0, 1, 2, 3):
-            f.write(comp_arr[:, :, idx].tobytes())
+        channel_file.seek(0)
+        with open(output_path, "wb") as f:
+            f.write(struct.pack(">4sH6xHIIHH", b"8BPS", 1, 4, height, width, 8, 3))
+            f.write(struct.pack(">II", 0, len(resources)))
+            f.write(resources)
+            f.write(struct.pack(">IIh", section_size, layer_info_size, layer_count))
+            f.write(layer_records)
+            shutil.copyfileobj(channel_file, f, length=1024 * 1024)
+            f.write(b"\x00" * padding)
+            # Global mask length and an uncompressed merged image.
+            f.write(struct.pack(">IH", 0, 0))
+            for channel in "RGBA":
+                f.write(comp_img.getchannel(channel).tobytes())
 
     return comp_img

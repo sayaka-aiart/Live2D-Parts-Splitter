@@ -1693,6 +1693,9 @@ async function exportPsd() {
   try {
     await layerSave;
     const resVal = document.getElementById("resolution").value;
+    const suffix = resVal === "orig" ? "" : `_${resVal}`;
+    const baseName = state.project_name ? state.project_name.replace(/[<>:"/\\|?*]+/g, "_") : "live2d_parts";
+    const filename = `${baseName}${suffix}.psd`;
     setStatus(`PSDファイル (${resVal === "orig" ? "元サイズ" : resVal}) を書き出し中...`);
     const res = await fetch("/api/export_psd", {
       method: "POST",
@@ -1707,12 +1710,10 @@ async function exportPsd() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    const suffix = resVal === "orig" ? "" : `_${resVal}`;
-    const baseName = state.project_name ? state.project_name.replace(/[<>:"/\\|?*]+/g, "_") : "live2d_parts";
-    a.download = `${baseName}${suffix}.psd`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
-    setStatus(`${baseName}${suffix}.psd を書き出しました！`);
+    setStatus(`${filename} を書き出しました！`);
   } catch (e) {
     alert("PSD書き出しエラー: " + e.message);
     setStatus("エラー: " + e.message);

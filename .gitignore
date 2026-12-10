@@ -4,6 +4,7 @@ parts/
 raw_generated/
 gui_project/
 .l2d-import-*/
+.l2d-export-*/
 projects/
 output_api/
 api_raw/

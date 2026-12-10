@@ -18,6 +18,7 @@ import webbrowser
 import zipfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,8 +28,10 @@ from uuid import uuid4
 import numpy as np
 import requests
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from psd_exporter import (
+    PsdSizeError,
     chroma_key_to_rgba,
     white_bg_shadow_to_rgba,
     black_bg_highlight_to_rgba,
@@ -433,7 +436,7 @@ def safe_project_dir(pid: str) -> str:
 
 
 def clear_working_project():
-    PREVIEW_CACHE.clear()
+    reset_preview_cache()
     for name in os.listdir(PROJ_DIR):
         p = os.path.join(PROJ_DIR, name)
         if os.path.isdir(p):
@@ -707,6 +710,7 @@ MAX_PROJECT_PIXELS = 8192**2
 PROJECT_PNGS = {"source.png", "source_orig.png", "source_bg.png", "composite.png"}
 PROJECT_IMAGE_DIRS = {"parts", "raw", "thumbs"}
 PROJECT_LOCK = threading.RLock()
+PSD_EXPORT_LOCK = threading.Lock()
 MAX_BATCH_PARALLEL = 70
 BASE_BATCH_REQUESTS_PER_MINUTE = 50
 BATCH_SEND_TIMES = deque()
@@ -878,7 +882,7 @@ def import_project_zip(archive):
             backup.rename(workspace)
             raise
         installed = True
-        PREVIEW_CACHE.clear()
+        reset_preview_cache()
         return st
     finally:
         # If moving the backup back also failed, keep it available for recovery.
@@ -1142,15 +1146,26 @@ def decode_data_url(data_url: str) -> bytes:
 
 # Latest preview pixels per layer, keyed by file version, canvas size and transform.
 PREVIEW_CACHE = {}
+PREVIEW_FRAME = None
 PREVIEW_MAX_H = 960
 
 
+def reset_preview_cache():
+    global PREVIEW_FRAME
+    PREVIEW_CACHE.clear()
+    PREVIEW_FRAME = None
+
+
 def load_layer_items_bottom_to_top(st, target_w=None, target_h=None, use_preview_cache=False):
+    return list(iter_layer_items_bottom_to_top(st, target_w, target_h, use_preview_cache))
+
+
+def iter_layer_items_bottom_to_top(st, target_w=None, target_h=None, use_preview_cache=False, parts_dir=None):
     w = target_w or st["width"]
     h = target_h or st["height"]
     sx = w / max(1, st["width"])
     sy = h / max(1, st["height"])
-    items = []
+    parts_dir = PARTS_OUT_DIR if parts_dir is None else parts_dir
     resample = Image.Resampling.BILINEAR if use_preview_cache else Image.Resampling.LANCZOS
     if use_preview_cache:
         for removed_id in PREVIEW_CACHE.keys() - {layer["id"] for layer in st["layers"]}:
@@ -1159,9 +1174,10 @@ def load_layer_items_bottom_to_top(st, target_w=None, target_h=None, use_preview
         if use_preview_cache and not bool(layer.get("visible", True)):
             continue
         lid = layer["id"]
-        path = os.path.join(PARTS_OUT_DIR, f"{lid}.png")
+        path = os.path.join(parts_dir, f"{lid}.png")
         rgba = None
         bounds = None
+        cache_key = None
         try:
             info = os.stat(path)
         except FileNotFoundError:
@@ -1171,27 +1187,57 @@ def load_layer_items_bottom_to_top(st, target_w=None, target_h=None, use_preview
             ox = int(round(float(layer.get("offset_x", 0)) * sx))
             oy = int(round(float(layer.get("offset_y", 0)) * sy))
             sc = float(layer.get("scale", 1.0))
-            cache_key = (info.st_mtime_ns, info.st_ctime_ns, info.st_size, w, h, ox, oy, sc)
+            source_key = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size, w, h)
+            cache_key = (*source_key, ox, oy, sc)
             cached = PREVIEW_CACHE.get(lid) if use_preview_cache else None
             if cached is not None and cached[0] == cache_key:
                 _, rgba, bounds = cached
             else:
-                img = load_layer_canvas(path, (w, h), ox, oy, sc, resample)
                 if use_preview_cache:
+                    img = load_preview_pixels(path, lid, source_key, (w, h))
+                    img = transform_layer_canvas(img, ox, oy, sc, resample)
                     bounds = img.getchannel("A").getbbox()
                     rgba = np.asarray(img.crop(bounds)) if bounds else None
                     PREVIEW_CACHE[lid] = (cache_key, rgba, bounds)
                 else:
+                    img = load_layer_canvas(path, (w, h), ox, oy, sc, resample)
                     rgba = np.asarray(img)
-        items.append({
+        yield {
+            "id": lid,
             "name": layer["name_jp"],
             "rgba": rgba,
             "bounds": bounds,
+            "version": cache_key,
             "blend_mode": layer.get("blend_mode", "normal"),
             "opacity": int(layer.get("opacity", 255)),
             "visible": bool(layer.get("visible", True)),
-        })
-    return items
+        }
+
+
+def load_preview_pixels(path, lid, source_key, size):
+    cache = Path(THUMBS_OUT_DIR) / "preview" / f"{lid}.png"
+    signature = ":".join(map(str, source_key))
+    try:
+        with Image.open(cache) as saved:
+            if saved.size == size and saved.info.get("layer_version") == signature:
+                return saved.convert("RGBA")
+    except (OSError, Image.DecompressionBombError):
+        pass
+
+    img = load_layer_canvas(path, size, 0, 0, 1.0, Image.Resampling.BILINEAR)
+    temp = cache.with_name(f".{lid}.{uuid4().hex}.tmp")
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        info = PngInfo()
+        info.add_text("layer_version", signature)
+        img.save(temp, format="PNG", pnginfo=info, compress_level=1)
+        temp.replace(cache)
+    except OSError:
+        pass
+    finally:
+        with suppress(OSError):
+            temp.unlink(missing_ok=True)
+    return img
 
 
 def load_layer_canvas(path, size, offset_x, offset_y, scale, resample):
@@ -1201,21 +1247,74 @@ def load_layer_canvas(path, size, offset_x, offset_y, scale, resample):
             img = img.resize(size, resample)
         elif img is source:
             img = img.copy()
+    return transform_layer_canvas(img, offset_x, offset_y, scale, resample)
+
+
+def transform_layer_canvas(img, offset_x, offset_y, scale, resample):
     if offset_x == 0 and offset_y == 0 and abs(scale - 1.0) <= 1e-3:
         return img
 
     ys, xs = np.where(np.asarray(img.getchannel("A")) > 5)
     if not len(xs):
         return img
-    canvas = Image.new("RGBA", size)
+    canvas = Image.new("RGBA", img.size)
     if abs(scale - 1.0) > 1e-3:
-        w, h = size
+        w, h = img.size
         img = img.resize((max(1, round(w * scale)), max(1, round(h * scale))), resample)
         cx, cy = float(xs.mean()), float(ys.mean())
         offset_x = round(cx - cx * scale + offset_x)
         offset_y = round(cy - cy * scale + offset_y)
     canvas.paste(img, (offset_x, offset_y))
     return canvas
+
+
+def render_preview(st):
+    global PREVIEW_FRAME
+    w, h = st["width"], st["height"]
+    scale = min(1.0, PREVIEW_MAX_H / max(1, h))
+    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    items = load_layer_items_bottom_to_top(st, *size, use_preview_cache=True)
+    current = {
+        item["id"]: (item["version"], item["blend_mode"], item["opacity"], item["bounds"])
+        for item in items if item["bounds"] is not None
+    }
+
+    frame = None
+    if PREVIEW_FRAME and PREVIEW_FRAME[0].size == size:
+        previous_frame, previous = PREVIEW_FRAME
+        # Reordering any layers that stayed visible can change their blend results.
+        if [lid for lid in previous if lid in current] == [lid for lid in current if lid in previous]:
+            changed = [
+                entry[-1]
+                for group, other in ((previous, current), (current, previous))
+                for lid, entry in group.items() if entry != other.get(lid)
+            ]
+            if not changed:
+                return previous_frame
+            left = min(b[0] for b in changed)
+            top = min(b[1] for b in changed)
+            right = max(b[2] for b in changed)
+            bottom = max(b[3] for b in changed)
+            region = []
+            for item in items:
+                if item["bounds"] is None:
+                    continue
+                x0, y0, x1, y1 = item["bounds"]
+                a, b = max(x0, left), max(y0, top)
+                c, d = min(x1, right), min(y1, bottom)
+                if a < c and b < d:
+                    region.append({
+                        **item,
+                        "rgba": item["rgba"][b-y0:d-y0, a-x0:c-x0],
+                        "bounds": (a-left, b-top, c-left, d-top),
+                    })
+            patch = composite_layers_rgba(region, right-left, bottom-top)
+            frame = previous_frame.copy()
+            frame.paste(patch, (left, top))
+    if frame is None:
+        frame = composite_layers_rgba(items, *size)
+    PREVIEW_FRAME = (frame, current)
+    return frame
 
 
 def prepare_part_reference(st, layer, resolution, smart_res, references, transparent=False, api_resolution="auto"):
@@ -1455,10 +1554,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def send_bytes(self, data: bytes, content_type: str, filename: str = None):
+    def send_binary_headers(self, length, content_type, filename=None):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(length))
         if filename:
             ascii_name = re.sub(r"[^\x20-\x7e]+", "_", filename).replace('"', "_")
             if not ascii_name.strip("_."):
@@ -1469,6 +1568,9 @@ class Handler(BaseHTTPRequestHandler):
                 f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}',
             )
         self.end_headers()
+
+    def send_bytes(self, data: bytes, content_type: str, filename: str = None):
+        self.send_binary_headers(len(data), content_type, filename)
         self.wfile.write(data)
 
     def read_json_body(self):
@@ -1650,8 +1752,75 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/batch/stop":
             self.handle_batch_stop()
             return
+        if path == "/api/export_psd":
+            self.handle_export_psd()
+            return
         with PROJECT_LOCK:
             self.handle_post(path)
+
+    def handle_export_psd(self):
+        try:
+            body = self.read_json_body()
+        except ValueError:
+            self.send_json({"ok": False, "error": "PSDの書き出し設定が無効です"}, 400)
+            return
+        if not isinstance(body, dict):
+            self.send_json({"ok": False, "error": "PSDの書き出し設定が無効です"}, 400)
+            return
+        if not PSD_EXPORT_LOCK.acquire(blocking=False):
+            self.send_json({"ok": False, "error": "PSDを書き出し中です"}, 409)
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix=".l2d-export-", dir=BASE_DIR) as temp:
+                snapshot = Path(temp)
+                source = Path(PROJ_DIR) / "source.png"
+                with PROJECT_LOCK:
+                    if CURRENT_BATCH and CURRENT_BATCH.running:
+                        self.send_json({"ok": False, "error": "一括生成が終了してから操作してください"}, 409)
+                        return
+                    st = load_state()
+                    if not st.get("source_exists") or not source.is_file():
+                        self.send_json({"ok": False, "error": "元画像がありません"}, 400)
+                        return
+                    source_version = source.stat()
+                    res = body.get("resolution") or st.get("resolution", "orig")
+                    tw, th = get_target_canvas_size(st, res)
+                    suffix = f"_{res}" if res in ("2K", "4K", "8K") else ""
+                    name = sanitize_project_id(st["project_name"]) if st.get("project_name") else "live2d_parts"
+                    filename = f"{name}{suffix}.psd"
+                    # Copy compressed inputs so edits can continue while this snapshot is exported.
+                    for layer in st["layers"]:
+                        part = Path(PARTS_OUT_DIR) / f"{layer['id']}.png"
+                        if part.is_file():
+                            shutil.copyfile(part, snapshot / part.name)
+
+                output = snapshot / filename
+                write_psd(iter_layer_items_bottom_to_top(st, tw, th, parts_dir=snapshot), tw, th, output)
+                try:
+                    with output.open("rb") as f:
+                        self.send_binary_headers(os.fstat(f.fileno()).st_size, "application/octet-stream", filename)
+                        with suppress(OSError):
+                            shutil.copyfileobj(f, self.wfile, length=1024 * 1024)
+                finally:
+                    with PROJECT_LOCK:
+                        # A project loaded during the export should not receive the old PSD.
+                        try:
+                            current_source = source.stat()
+                            same_source = os.path.samestat(current_source, source_version) and (
+                                current_source.st_mtime_ns == source_version.st_mtime_ns
+                            )
+                            if same_source and load_state().get("project_id") == st.get("project_id"):
+                                output.replace(Path(PROJ_DIR) / filename)
+                        except OSError:
+                            pass
+        except ConnectionError:
+            pass
+        except PsdSizeError as e:
+            self.send_json({"ok": False, "error": str(e)}, 400)
+        except Exception:
+            self.send_json({"ok": False, "error": "PSDの書き出しに失敗しました"}, 500)
+        finally:
+            PSD_EXPORT_LOCK.release()
 
     def handle_batch_stop(self):
         try:
@@ -2352,32 +2521,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not st.get("source_exists"):
                     self.send_json({"ok": False, "error": "元画像がありません"}, 400)
                     return
-                # Composite at fast preview resolution (max 960px tall) with RAM cache
-                w, h = st["width"], st["height"]
-                scale = min(1.0, PREVIEW_MAX_H / max(1, h))
-                pw, ph = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
-                items = load_layer_items_bottom_to_top(st, pw, ph, use_preview_cache=True)
-                comp = composite_layers_rgba(items, pw, ph)
+                comp = render_preview(st)
                 comp.save(os.path.join(PROJ_DIR, "composite.png"), compress_level=1)
                 self.send_json({"ok": True})
-                return
-
-            if path == "/api/export_psd":
-                st = load_state()
-                if not st.get("source_exists"):
-                    self.send_json({"ok": False, "error": "元画像がありません"}, 400)
-                    return
-                res = body.get("resolution") or st.get("resolution", "orig")
-                tw, th = get_target_canvas_size(st, res)
-                items = load_layer_items_bottom_to_top(st, tw, th)
-                suffix = f"_{res}" if res in ("2K", "4K", "8K") else ""
-                base_name = sanitize_project_id(st["project_name"]) if st.get("project_name") else "live2d_parts"
-                fname = f"{base_name}{suffix}.psd"
-                psd_path = os.path.join(PROJ_DIR, fname)
-                write_psd(items, tw, th, psd_path)
-                with open(psd_path, "rb") as f:
-                    psd_bytes = f.read()
-                self.send_bytes(psd_bytes, "application/octet-stream", filename=fname)
                 return
 
             self.send_json({"ok": False, "error": "不明な操作です"}, 404)
