@@ -15,7 +15,7 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
   - Converts posed character illustrations into a clean front-facing Live2D rigging A-pose while preserving art style, expression, and outfit details (includes automatic backup & restore of the original pose, plus prompt copy)
 - **AI Auto-Planning (`gemini-4-neon`) & Universal 59-Layer Preset**
   - Automatically designs a 40–70 layer high-articulation Live2D plan (front/back splits, fine eye/mouth/hair separation including eyelid creases, lower lashes, split pupil/iris, upper/lower lips & teeth, tongue, top crown/parting hair, Add-blend hair highlights, ahoge, split L/R articulated arms, legs, boots, chest/waist, Multiply cast shadows, and X-rotation wrap-around parts)
-  - Also includes a one-click 59-layer universal high-articulation preset, manual layer add / reorder / delete, and a bangs-removed reference back-hair generator to prevent front bangs bleed
+  - Also includes a one-click 59-layer universal high-articulation preset, manual layer creation and deletion, [drag-and-drop layer reordering](#reorder-layers), and a bangs-removed reference back-hair generator to prevent front bangs bleed
 - **High-Res Smart Generation (`gemini-nano-banana-3`)**
   - Set the **API generation size** (Auto / 1K / 2K / 4K / 8K) independently from the **PSD output size** (Original / 2K / 4K / 8K). Each layer can override the API size. Auto goes up to 4K
   - Normal layers generated with Nano Banana 3 use transparent PNGs. Turn off **Transparent PNG** (透過PNG) to switch to chroma key
@@ -27,6 +27,7 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
   - Fine-tune X / Y / Size (%) directly in the **1:1 Zoom Crops** tab, with one-click **Align to Bottom** (`lower_crop`) and **Auto-Fit from Character** buttons
 - **Recursive Sub-Part Splitting**
   - Split any already-generated part into 2–5 finer sub-parts via AI suggestion or custom names (the original parent layer is hidden and preserved non-destructively)
+  - [Split and auto-generate](#split-and-generate-sub-parts-in-parallel) generates the newly created sub-parts in parallel
 - **Manual Workflow Support**
   - Copy ready-to-use prompts for Google AI Studio and drag-and-drop manually generated PNGs into any layer (with automatic chroma-key / white-bg shadow / black-bg highlight transparency conversion)
 - **Fast Preview & PSD Export**
@@ -57,6 +58,17 @@ The batch limit is 50 requests per minute. A concurrency setting of 51 or higher
 When generating a batch with Nano Banana 3, the app uploads shared references to the Gemini Files API once and reuses them within the batch. It attempts to delete the temporary files when the batch ends. If a file reference is unavailable, the app attaches the image directly.
 
 Clicking **Stop** (停止), receiving a Gemini safety block, or hitting a rate limit stops new requests. The app waits for requests already sent and saves any images they finish. To resume afterward, click **Generate missing parts** again.
+
+### Reorder layers
+
+Drag the **⠿** handle at the left of a layer row and drop it where the purple line appears. Layers higher in the list appear in front. The app saves the new order and applies it to the composite preview and PSD export. You can also use **▲ / ▼** to move a layer one row at a time.
+
+### Split and generate sub-parts in parallel
+
+1. Select a layer with a generated image. Enter comma-separated sub-part names or leave the field blank to let AI suggest how to split it.
+2. Click **Split and auto-generate** (分割して自動生成) to generate just the new sub-parts in parallel. This uses the same **Concurrent requests** setting as batch generation, with a default of 50 and a range of 1 to 70.
+
+Click **Stop** (停止) to stop new requests and let requests already sent finish. To create the layers without generating images, click **Create layers only** (レイヤーだけ作成).
 
 ## File Structure
 - `gui_server.py` — Local HTTP server, Gemini REST API integration, project management, and crop engine
