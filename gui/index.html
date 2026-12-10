@@ -109,6 +109,30 @@
     color: #fff;
   }
   button.success:hover { background: #27ae60; }
+  #btnExportPsd[aria-busy="true"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    opacity: 1;
+    cursor: progress;
+  }
+  #btnExportPsd[aria-busy="true"]::before {
+    content: "";
+    width: 12px;
+    height: 12px;
+    border: 2px solid #ffffff66;
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: export-spin 0.8s linear infinite;
+  }
+  #psdExportElapsed {
+    color: #d7f5e3;
+    font-variant-numeric: tabular-nums;
+  }
+  @keyframes export-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    #btnExportPsd[aria-busy="true"]::before { animation: none; }
+  }
   button.danger {
     background: #8c2a24;
     border-color: #a8322a;
@@ -535,7 +559,10 @@
     </select>
     <div class="spacer"></div>
     <button id="btnRefreshComp" onclick="refreshComposite().catch(showPreviewError)">合成更新</button>
-    <button id="btnExportPsd" class="success" onclick="exportPsd()">PSD書き出し (.psd)</button>
+    <button id="btnExportPsd" class="success" onclick="exportPsd()">
+      <span id="psdExportLabel">PSD書き出し (.psd)</span>
+      <span id="psdExportElapsed" aria-hidden="true" hidden></span>
+    </button>
   </header>
 
   <div class="workspace">
@@ -1690,13 +1717,29 @@ function showPreviewError(error) {
 }
 
 async function exportPsd() {
+  const button = document.getElementById("btnExportPsd");
+  if (button.disabled) return;
+  const label = document.getElementById("psdExportLabel");
+  const elapsed = document.getElementById("psdExportElapsed");
+  const resVal = document.getElementById("resolution").value;
+  const size = resVal === "orig" ? "元サイズ" : resVal;
+  const started = performance.now();
+  const tick = () => {
+    const seconds = Math.floor((performance.now() - started) / 1000);
+    elapsed.textContent = `${seconds}秒`;
+  };
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  label.textContent = "PSD書き出し中…";
+  elapsed.hidden = false;
+  tick();
+  const timer = setInterval(tick, 1000);
+  setStatus(`PSDファイル (${size}) を書き出し中...`);
   try {
     await layerSave;
-    const resVal = document.getElementById("resolution").value;
     const suffix = resVal === "orig" ? "" : `_${resVal}`;
     const baseName = state.project_name ? state.project_name.replace(/[<>:"/\\|?*]+/g, "_") : "live2d_parts";
     const filename = `${baseName}${suffix}.psd`;
-    setStatus(`PSDファイル (${resVal === "orig" ? "元サイズ" : resVal}) を書き出し中...`);
     const res = await fetch("/api/export_psd", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1706,6 +1749,8 @@ async function exportPsd() {
       const j = await res.json();
       throw new Error(j.error || "PSD書き出し失敗");
     }
+    label.textContent = "PSD受信中…";
+    setStatus(`PSDファイル (${size}) を受信中...`);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -1715,8 +1760,14 @@ async function exportPsd() {
     URL.revokeObjectURL(url);
     setStatus(`${filename} を書き出しました！`);
   } catch (e) {
+    setStatus("PSD書き出しエラー: " + e.message);
     alert("PSD書き出しエラー: " + e.message);
-    setStatus("エラー: " + e.message);
+  } finally {
+    clearInterval(timer);
+    elapsed.hidden = true;
+    label.textContent = "PSD書き出し (.psd)";
+    button.removeAttribute("aria-busy");
+    button.disabled = false;
   }
 }
 
