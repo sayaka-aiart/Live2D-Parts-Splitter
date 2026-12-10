@@ -13,9 +13,9 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
   - Project manager modal with source thumbnails, resolution, generation progress, and last-updated timestamps, plus portable `.l2dproj.zip` export/import
 - **A-Pose Conversion**
   - Converts posed character illustrations into a clean front-facing Live2D rigging A-pose while preserving art style, expression, and outfit details (includes automatic backup & restore of the original pose, plus prompt copy)
-- **AI Auto-Planning (`gemini-4-neon`) & Universal 58-Layer Preset**
-  - Automatically designs a 40–70 layer high-articulation Live2D plan (front/back splits, fine eye/mouth/hair separation including eyelid creases, lower lashes, split pupil/iris, upper/lower lips & teeth, tongue, Add-blend hair highlights, ahoge, split L/R articulated arms, legs, boots, chest/waist, Multiply cast shadows, and X-rotation wrap-around parts)
-  - Also includes a one-click 58-layer universal high-articulation preset and manual layer add / reorder / delete
+- **AI Auto-Planning (`gemini-4-neon`) & Universal 59-Layer Preset**
+  - Automatically designs a 40–70 layer high-articulation Live2D plan (front/back splits, fine eye/mouth/hair separation including eyelid creases, lower lashes, split pupil/iris, upper/lower lips & teeth, tongue, top crown/parting hair, Add-blend hair highlights, ahoge, split L/R articulated arms, legs, boots, chest/waist, Multiply cast shadows, and X-rotation wrap-around parts)
+  - Also includes a one-click 59-layer universal high-articulation preset, manual layer add / reorder / delete, and a bangs-removed reference back-hair generator to prevent front bangs bleed
 - **High-Res Smart Generation (`gemini-nano-banana-3`)**
   - Set the **API generation size** (Auto / 1K / 2K / 4K / 8K) independently from the **PSD output size** (Original / 2K / 4K / 8K). Each layer can override the API size. Auto goes up to 4K
   - Normal layers generated with Nano Banana 3 use transparent PNGs. Turn off **Transparent PNG** (透過PNG) to switch to chroma key

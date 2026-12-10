@@ -80,7 +80,7 @@ CRITICAL RIGGING RULES:
 3. Split eyes into VIEWER'S LEFT / RIGHT x (eyebrow, eyelid crease, upper eyelash, lower eyelash/under-eye, glossy eye highlights [add], pupil core, iris base, sclera extending slightly past eyelids).
 4. Split mouth into (upper lip line, lower lip line, upper teeth, lower teeth if visible, tongue, inner mouth cavity) for full A/I/U/E/O vowel articulation.
 5. Separate nose (with subtle nose shadow) and cheek blush (multiply) for X-axis parallax.
-6. Split hair finely (center/left/right bangs, left/right side locks, temple/sideburn wrap-around hair, standalone ahoge/stray hair if present, Add-blend glossy hair highlight ring, accessories separate from hair, multi-layer back hair).
+6. Split hair finely (center/left/right bangs, top crown & upper-side scalp hair above the bangs/air-intakes connecting toward twintails/side-tails, left/right side locks, temple/sideburn wrap-around hair, standalone ahoge/stray hair if present, Add-blend glossy hair highlight ring, accessories separate from hair, multi-layer back hair).
 7. Include unseen X-rotation wrap-around parts: left/right ears (even if hidden), inner cape/coat/skirt lining, torso side wrap-around, wing/tail roots.
 8. Include separate Multiply cast-shadow layers (bangs on face, chin on neck, cape/collar on torso, waist ribbon on skirt, skirt hem on thighs).
 9. CROP BOXES (`recommended_crops`): Each crop is a square of pixel side `size = size_norm * min(width, height)` anchored at `(x_norm * width, y_norm * height)`. `size_norm` may be up to 1.3 on tall standing images (chroma-key padding is added automatically). CRITICAL: `lower_crop` MUST reach all the way down to the very bottom of the shoes/feet (`y_norm + size / height >= 1.0`) so legs and boots are NEVER cut off!
@@ -169,6 +169,9 @@ UNIVERSAL_PRESET_LAYERS = [
     ("007_side_hair_r", "横髪_向かって右", "head_crop", "normal",
      "Isolate ONLY the face-framing side hair on the VIEWER'S RIGHT. Remove every hairpin, bobby pin, crossed clip, ribbon, and other ornament, including pieces laid directly over these locks.",
      "Repaint the hair hidden under each removed accessory with continuous matching strands, color, and shading. Leave no accessory outline or colored mark in the hair, and complete the roots behind the bangs and hat."),
+    ("007b_hair_crown", "頭頂部・側頭上部", "head_crop", "normal",
+     "Isolate ONLY the top crown, hair-parting dome, and upper-left / upper-right scalp hair sitting ABOVE the bangs / air-intakes and wrapping back toward the twintail / side-tail tie roots (WITHOUT dangling front bangs tips, cheek-framing side locks, hairpins, ribbons, or the twintails themselves).",
+     "Smoothly complete the continuous rounded top-and-upper-side head hair cap behind the bangs roots, hairpins, and ribbons so downward Y-axis tilt, bangs sway, and twintail movement never expose a seam at the top or upper sides of the head."),
     ("008_shadow_bangs", "影_前髪落ち影", "face_zoom", "multiply",
      "Generate ONLY the soft cast shadow that the front bangs and side hair cast onto the forehead, upper cheeks, and temples.", ""),
 

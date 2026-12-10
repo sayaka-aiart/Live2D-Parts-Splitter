@@ -13,8 +13,9 @@
    - 細かいパーツ用に、元画像から **正方形（1:1）の拡大クロップ** を用意し、切り出し座標 `(x0, y0, size)` を控える：
      - `face_zoom`（顔アップ 1:1）：目・眉・口・鼻・チーク・耳
      - `head_crop`（頭部全体 1:1）：前髪細分化・横髪・もみあげ・後ろ髪・帽子・髪飾り
-     - `upper_crop`（上半身 1:1）：ケープ/ジャケット表裏・腕関節・手・胸/胴体・小物
-     - `full_body`（全身 9:16等）：ロングヘア・スカート表裏・脚・靴・羽/尻尾
+     - `upper_crop`（上半身 1:1）：ケープ/ジャケット表裏・腕関節・手・胸/腹部・腰リボン
+     - `lower_crop`（下半身 1:1）：スカート表裏・左右別の脚・靴/ブーツ（**※縦長立ち絵では横幅より大きい1:1サイズを取り、左右をクロマキー色で余白パディングして `upper_crop` と腰回りを20%以上オーバーラップさせ、足先まで見切れないよう下端に合わせる**）
+     - `full_body`（全身 9:16等）：ロングヘア・羽/尻尾・安全フィルタ対策の全身参照
 
 2. **Step 1（任意・自動化向け）：キャラ解析メタプロンプト**
    - 任意の立ち絵を Gemini に見せて、そのキャラ固有のパーツ一覧＋Zオーダー＋個別プロンプトを JSON で自動設計させる。
@@ -78,14 +79,17 @@ Output strictly valid JSON with this schema:
 }
 
 CRITICAL RIGGING RULES TO ENFORCE:
-1. Split any limb/clothing that crosses in front AND behind another garment into separate foreground and background layers (e.g., hand/forearm in front of cape/coat vs upper arm behind cape/coat).
-2. Always separate face skin base from neck (neck sits behind collar/cape and extends upward behind chin).
-3. Split eyes into left/right x (eyebrow, upper eyelash, crease, lower eyelash, iris+pupil, eye highlights, sclera).
-4. Split mouth into (upper lip line, lower lip line, upper teeth, tongue, inner mouth cavity).
-5. Split nose and cheek blush onto separate layers for 3D X-axis parallax.
-6. Split hair into fine physics clusters (center bangs, left/right bangs, left/right side locks, temple/sideburn wrap-around hair, hairpins/ribbons separate from hair, multi-layer back hair).
+1. Split any limb/clothing that crosses in front AND behind another garment into separate foreground and background layers (e.g., hand/forearm in front of cape/coat vs upper arm behind cape/coat). Split arms into upper arm vs forearm/hand with rounded elbow overlaps, and split LEFT and RIGHT legs and shoes onto separate layers.
+2. Always separate face skin base from neck (neck sits behind collar/cape and extends far upward behind chin and downward behind collar/collarbones). Inpaint hidden underarm/armpit and torso side areas so raising arms or twisting never reveals gaps.
+3. Split eyes into VIEWER'S LEFT / RIGHT x (eyebrow, eyelid crease, upper eyelash, lower eyelash/under-eye, eye highlights [add], pupil core, iris base, sclera extending slightly past eyelids).
+4. Split mouth into (upper lip line, lower lip line, upper teeth, lower teeth if visible, tongue, inner mouth cavity).
+5. Split nose (with subtle nose shadow) and cheek blush (multiply) onto separate layers for 3D X-axis parallax.
+6. Split hair into fine physics clusters (center/left/right bangs, top crown & upper-side scalp hair above the bangs/air-intakes connecting toward twintails/side-tails, left/right side locks, temple/sideburn wrap-around hair, standalone ahoge/stray hair, Add-blend glossy hair highlight ring, hairpins/ribbons separate from hair, multi-layer back hair).
 7. Include unseen X-rotation wrap-around parts: left/right ears (even if hidden by hair), inner collar/cape/coat/skirt lining, torso side wrap-around, and wing/tail roots.
-8. Include separate Multiply cast-shadow layers (bangs on face, chin on neck, collar/cape on torso, waist ribbon/belt on skirt, skirt hem on thighs).
+8. Include separate Multiply cast-shadow layers (bangs on face, chin on neck, collar/cape on torso, waist ribbon/belt on skirt, skirt hem on upper legs).
+9. CROP BOXES (`recommended_crops`): Each crop is a square of pixel side `size = size_norm * min(width, height)` (`size_norm` up to 1.3–2.5 on tall images with chroma-key side padding). `lower_crop` MUST reach the very bottom of the shoes/feet and overlap generously (~20%) with `upper_crop` around the waist.
+10. NEUTRAL 2D GAME-ART TERMINOLOGY: Always use neutral all-ages 2D sprite terms (e.g., "upper leg segment", "decorative leg strap", "inner skirt back fabric") instead of words that can trigger false-positive safety filters ("bare", "garter", "harness", "suspender", "underside cavity").
+11. BACK HAIR SEPARATION: For any back-hair / rear-head base layer (`hair_back`), explicitly instruct to COMPLETELY ERASE all front bangs, cheek-framing side locks, and hair accessories so only the rear-head dome and nape hair remain.
 ```
 
 ---
@@ -128,6 +132,21 @@ STRICT RULES:
 3. HIGHLIGHT ONLY: Completely remove all lineart, base colors, shadows, and chroma-key background so the image can be set directly to Add (加算) or Screen (スクリーン) blend mode.
 ```
 
+### テンプレートD：後ろ髪ベース（後頭部・襟足）用 —「前髪抜き参照」テクニック
+通常の `head_crop` をそのまま渡すと、画像モデルが前髪や横髪のシルエットを残しがちです。**すでに生成した前髪・横髪・髪飾りの領域を参照画像から先に消去し（おでこ部分は `顔ベース` の肌色で埋めた「前髪なし参照画像」を作成）**、その画像に対して以下を実行すると前髪の映り込みを根本から防げます（GUIツールの「前髪抜き参照で後ろ髪生成」ボタンで自動化されています）。
+
+```text
+Generate a Live2D BACK-OF-HEAD hair base layer that sits BEHIND the character's face, ears, and neck.
+NOTICE: All front bangs and cheek side locks have ALREADY been removed from the reference image.
+
+STRICT RULES:
+1. EXACT POSITION LOCK: Keep the exact same head position, scale, and framing as the reference image. Do NOT recenter or resize.
+2. MATCH HAIR COLOR & STYLE: Match the exact hair color, shading, and anime lineart style of the hair/twintails in the reference image.
+3. REAR HAIR ONLY (NO FRONT BANGS): Draw ONLY the smooth rounded rear-of-head hair dome (wrapping cleanly around the back of the head contour) and soft lower nape hair behind the neck. Do NOT draw any front bangs, forehead hair strands, hairpins, ribbons, twintails, or cheek-framing side locks.
+4. CLEAN CHROMA KEY: Completely remove the face, eyes, mouth, neck, body, clothes, twintails, and ribbons, replacing every other area with flat solid pure {BG_HEX}.
+5. INTERIOR SHADING: {INPAINT_INSTRUCTION} Paint the area behind the face/forehead as a clean, smooth, softly shaded rear-hair interior with zero bang tips.
+```
+
 ---
 
 ## 3. 汎用・高稼働Live2D 標準パーツプロンプト辞書（全70+パーツ）
@@ -136,17 +155,18 @@ STRICT RULES:
 
 ---
 
-### 【A. 目・眉（左右別 × 各7層 ＝ 14パーツ）】推奨入力：`face_zoom` (1:1)
+### 【A. 目・眉（左右別 × 各8層 ＝ 16パーツ）】推奨入力：`face_zoom` (1:1)
 
 | パーツ名 | PART_TASK | INPAINT_INSTRUCTION |
 |---|---|---|
 | **眉（向かって左 / 右）** | `Isolate ONLY the single eyebrow on the VIEWER'S LEFT [or RIGHT] side.` | `Naturally complete the full smooth eyebrow stroke where occluded by bangs.` |
 | **二重線（左 / 右）** | `Isolate ONLY the thin upper eyelid crease line (double-eyelid line) above the eye on the VIEWER'S LEFT [or RIGHT] side.` | `Complete the subtle crease arc cleanly if partially covered by bangs.` |
 | **上まつ毛（左 / 右）** | `Isolate ONLY the upper eyelash line (thick lash arc and lash tips) of the eye on the VIEWER'S LEFT [or RIGHT] side. Erase sclera, iris, pupil, lower lash, and skin.` | `Keep crisp lineart matching the original stroke width; complete any tiny lash tip hidden behind bangs.` |
-| **下まつ毛（左 / 右）** | `Isolate ONLY the delicate lower eyelash line and lower eye rim of the eye on the VIEWER'S LEFT [or RIGHT] side.` | `Keep clean delicate lineart only.` |
-| **瞳ベース（左 / 右）** | `Isolate ONLY the iris and pupil of the eye on the VIEWER'S LEFT [or RIGHT] side, WITHOUT white specular catchlights/highlights.` | `Complete the full oval/circular iris slightly upward behind the upper eyelashes so the pupil can look up/down/left/right in Live2D without edges showing.` |
+| **下まつ毛・涙袋（左 / 右）** | `Isolate ONLY the delicate lower eyelash line and subtle lower-lid/under-eye line of the eye on the VIEWER'S LEFT [or RIGHT] side.` | `Keep clean delicate lineart only.` |
+| **瞳孔（左 / 右）** | `Isolate ONLY the central dark pupil core inside the iris of the eye on the VIEWER'S LEFT [or RIGHT] side (for pupil dilation and eye physics).` | `Keep clean oval pupil core without white catchlights or outer iris ring.` |
+| **虹彩ベース（左 / 右）** | `Isolate ONLY the colored iris disc of the eye on the VIEWER'S LEFT [or RIGHT] side, WITHOUT white specular catchlights or dark central pupil.` | `Complete the full oval/circular iris smoothly upward behind the upper eyelashes and fill the center cleanly so the separate pupil layer can dilate and track freely.` |
 | **瞳ハイライト（左 / 右）** | *(テンプレートC・黒背景推奨 / または通常)* `Isolate ONLY the bright white/pastel specular catchlights and sparkles inside the eye on the VIEWER'S LEFT [or RIGHT] side.` | `Keep sharp glowing catchlights for independent Live2D jelly/bounce physics.` |
-| **白目（左 / 右）** | `Isolate ONLY the white sclera (eyeball white shape with soft upper eyelid shadow gradient) of the eye on the VIEWER'S LEFT [or RIGHT] side.` | `Completely remove the iris, pupil, highlights, and eyelashes, filling the entire eye opening cleanly with smooth sclera shading.` |
+| **白目（左 / 右）** | `Isolate ONLY the white sclera (eyeball white shape with soft upper eyelid shadow gradient) of the eye on the VIEWER'S LEFT [or RIGHT] side.` | `Completely remove the iris, pupil, highlights, and eyelashes, extending the sclera slightly past the eyelid rim so eye tracking never clips.` |
 
 ---
 
@@ -157,6 +177,7 @@ STRICT RULES:
 | **口_上唇ライン** | `Isolate ONLY the upper lip / upper mouth outline curve of the character's mouth.` | `Erase lower lip, teeth, tongue, inner mouth, and skin.` |
 | **口_下唇ライン** | `Isolate ONLY the lower lip / bottom mouth outline curve (and subtle lower-lip gloss if present).` | `Erase upper lip, teeth, tongue, inner mouth, and skin.` |
 | **口_上の歯** | `Isolate ONLY the white upper teeth strip inside the mouth.` | `Extend slightly upward by a few pixels so it masks cleanly inside the mouth opening during lip-sync.` |
+| **口_下の歯** | `Isolate or generate ONLY a clean subtle white lower teeth strip inside the lower mouth for wide open vowel expressions.` | `Keep soft and understated matching the art style.` |
 | **口_舌** | `Isolate ONLY the pink tongue inside the mouth.` | `Complete the tongue smoothly downward/inward slightly for open-mouth animation.` |
 | **口_口内奥** | `Isolate ONLY the darker inner mouth cavity behind the teeth and tongue.` | `Remove teeth, tongue, and outer lip line; fill the full inner mouth shape smoothly with matching warm shadow color.` |
 | **鼻（X回転視差用）** | `Isolate ONLY the tiny nose line/dot and its subtle tiny nose shadow.` | `Keep exact scale and position so it can shift horizontally for strong 3D head-turn parallax.` |
@@ -178,6 +199,7 @@ STRICT RULES:
 | **帽子_裏地（Y回転用）** | `Generate ONLY the shadowed inner underside/brim lining of the hat visible when the head tilts upward or rotates.` | `Match the hat's shadow palette smoothly behind the head.` |
 | **ヘアピン / 前髪飾り** | `Isolate ONLY the small hairpins / clips on the bangs.` | `Erase all hair beneath them.` |
 | **アホ毛 / 飛び毛** | `Isolate ONLY the ahoge / wispy stray hair strands protruding from the crown or bangs.` | `Extend the root slightly inward for smooth root-anchored sway.` |
+| **頭頂部・側頭上部（エアインテーク上〜ツインテ付け根つなぎ）** | `Isolate ONLY the top crown, hair-parting dome, and upper-left / upper-right scalp hair sitting ABOVE the bangs / air-intakes and wrapping back toward the twintail / side-tail tie roots (WITHOUT dangling front bangs tips, cheek-framing side locks, hairpins, ribbons, or the twintails themselves).` | `Smoothly complete the continuous rounded top-and-upper-side head hair cap behind the bangs roots, hairpins, and ribbons so downward Y-axis tilt, bangs sway, and twintail movement never expose a seam at the top or upper sides of the head.` |
 | **前髪_中央（メイン束）** | `Isolate ONLY the central bangs locks falling over the center of the forehead and between the eyes, WITHOUT hairpins, WITHOUT outer side-bangs, and WITHOUT face-framing side locks.` | `Complete the top hair roots seamlessly where covered by any hat/headband, and inpaint cleanly where hairpins were removed.` |
 | **前髪_向かって左 / 右** | `Isolate ONLY the outer-left [or outer-right] bangs locks framing the temple/outer eyebrow, WITHOUT the center bangs and WITHOUT the long cheek-framing side locks.` | `Complete the top roots smoothly behind the hat and center bangs.` |
 | **横髪_向かって左 / 右** | `Isolate ONLY the long face-framing side hair locks on the VIEWER'S LEFT [or RIGHT] side curving past the cheek/jawline.` | `Complete the upper root connection smoothly behind the bangs and hat.` |
@@ -217,10 +239,12 @@ STRICT RULES:
 | **スカート_装飾（サイドリボン・チェーン等）** | `Isolate ONLY the decorative side bows, charms, and hanging chains on the skirt.` | `Keep crisp details for independent secondary physics.` |
 | **スカート_前フリル（上段 / 下段）** | `Isolate ONLY the upper [or lower] ruffled tier of the front skirt.` | `Inpaint the top edge cleanly behind the waist ribbon or upper tier so each tier can sway with phase lag.` |
 | **スカート_背面垂れリボン（左 / 右）** | `Isolate ONLY the long hanging ribbon tail behind the skirt hem on the VIEWER'S LEFT [or RIGHT] side.` | `Extend top root slightly upward behind the skirt hem.` |
-| **スカート_裏地（内側・奥フリル）** | `Generate ONLY the shadowed inner back/underside lining of the skirt visible behind the thighs when the skirt sways or body rotates.` | `Match the shadowed inner hem curve and extend smoothly across behind the thighs.` |
-| **脚_太もも（左右別）** | `Isolate ONLY the upper leg / thigh (from hip to knee) on the VIEWER'S LEFT [or RIGHT] side.` | `Extend the top thigh upward behind the skirt hem and round the knee slightly.` |
-| **脚_すね・ふくらはぎ（左右別）** | `Isolate ONLY the lower leg (from knee to ankle) on the VIEWER'S LEFT [or RIGHT] side.` | `Round the knee overlap slightly and extend the ankle downward into the shoe/boot cuff.` |
+| **スカート_裏地（内側・奥フリル）** | `Generate ONLY the shadowed inner back fabric of the skirt visible behind the upper leg segments when the skirt sways or body rotates.` | `Match the shadowed inner hem curve and extend smoothly behind the legs.` |
+| **脚_上部（太もも・左右別）** | `Isolate ONLY the upper leg segment (and any decorative leg strap/band accessory) on the VIEWER'S LEFT [or RIGHT] side.` | `Add a small top overlap margin for 2D rigging and round the knee joint smoothly.` |
+| **脚_下部（すね・ふくらはぎ・左右別）** | `Isolate ONLY the lower leg segment (from knee to ankle, including socks/legwear) on the VIEWER'S LEFT [or RIGHT] side.` | `Round the knee overlap slightly and extend the ankle downward into the shoe/boot cuff.` |
 | **靴 / ブーツ（左右別・飾り分離可）** | `Isolate ONLY the shoe / boot on the VIEWER'S LEFT [or RIGHT] side (optionally splitting bow/fur cuff onto a separate layer).` | `Keep exact sole perspective and clean top cuff edge.` |
+
+> **安全フィルタ誤判定を防ぐコツ**：脚やスカート裏地のプロンプトで `bare` / `garter` / `harness` / `suspender` / `underside cavity` などの語を使うと画像生成の安全フィルタに誤反応しやすくなります。上記のように `upper leg segment` / `decorative leg strap` / `inner back fabric` といった中立な2Dゲーム素材用語を使うか、拡大クロップではなく `full_body`（全身画像）を参照に渡すと通りやすくなります。
 
 ---
 

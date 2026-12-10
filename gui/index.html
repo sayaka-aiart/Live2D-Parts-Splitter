@@ -567,7 +567,7 @@
         <div class="section-title"><span>2. パーツ構成 &amp; 生成</span></div>
         <div class="btn-row" data-batch-lock>
           <button class="primary sm" onclick="runAiPlan()">AI自動設計 (40~70層)</button>
-          <button class="sm" onclick="loadPreset()">汎用58層プリセット</button>
+          <button class="sm" onclick="loadPreset()">汎用59層プリセット</button>
         </div>
         <div class="btn-row" data-batch-lock style="align-items:center;flex-wrap:wrap;">
           <label for="apiResolution" style="font-size:11px;">API生成サイズ</label>
@@ -1444,10 +1444,10 @@ async function importWorkspace() {
 
 async function loadPreset() {
   try {
-    setStatus("汎用58層プリセットを読み込み中...");
+    setStatus("汎用59層プリセットを読み込み中...");
     await api("/api/load_preset", { method: "POST", body: "{}" });
     await fetchState();
-    setStatus("汎用高稼働58層プリセットを読み込みました。");
+    setStatus("汎用高稼働59層プリセットを読み込みました。");
   } catch (e) {
     alert(e.message);
   }
