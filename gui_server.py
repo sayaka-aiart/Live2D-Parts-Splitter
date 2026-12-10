@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 from uuid import uuid4
 
+import cv2
 import numpy as np
 import requests
 from PIL import Image
@@ -2115,7 +2116,6 @@ class Handler(BaseHTTPRequestHandler):
                 if api_resolution == "inherit":
                     api_resolution = body.get("api_resolution", st.get("api_resolution", "auto"))
 
-                import cv2
                 bg_hex = st.get("chroma_key_hex", "#00FF00")
                 bg_rgb = np.array(hex_to_rgb(bg_hex), dtype=np.uint8)
                 tw, th = get_target_canvas_size(st, resolution)
@@ -2270,9 +2270,10 @@ class Handler(BaseHTTPRequestHandler):
                             canvas = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
                             px = int(round(anchor_cx - nw / 2.0))
                             py = max(0, head_y0 + int(round(nh * 0.03)))
-                            canvas.paste(fitted, (px, py), fitted)
+                            canvas.paste(fitted, (px, py))
                             out_rgba = canvas
 
+                out_rgba = fill_back_hair_behind_jaw(out_rgba, face_m)
                 out_rgba.save(os.path.join(PARTS_OUT_DIR, f"{lid}.png"))
                 PREVIEW_CACHE.clear()
                 self.send_json({
@@ -2365,6 +2366,50 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": False, "error": str(e)}, 400)
         except Exception:
             self.send_json({"ok": False, "error": "処理中にエラーが発生しました"}, 500)
+
+
+def fill_back_hair_behind_jaw(hair: Image.Image, face_mask: np.ndarray) -> Image.Image:
+    """Extend the existing rear hair under the lower face for rotation overlap."""
+    ys, xs = np.nonzero(face_mask)
+    if xs.size <= 100:
+        return hair
+
+    left, right = int(xs.min()), int(xs.max()) + 1
+    top, bottom = int(ys.min()), int(ys.max()) + 1
+    jaw_top = top + (bottom - top) * 3 // 5
+    margin = max(2, round((right - left) * 0.02))
+    x0, x1 = max(0, left - 2 * margin), min(hair.width, right + 2 * margin)
+    y0, y1 = top, min(hair.height, bottom + 2 * margin)
+    crop_box = (x0, y0, x1, y1)
+    crop = hair.crop(crop_box)
+    rgba = np.asarray(crop)
+    face = face_mask[y0:y1, x0:x1]
+    jaw = face.copy()
+    jaw[:jaw_top - y0] = False
+    alpha = rgba[:, :, 3]
+    size = 2 * margin + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    solid = cv2.erode((alpha >= 250).astype(np.uint8), kernel) > 0
+    if not np.any(jaw & (alpha < 255)) or not np.any(solid & face):
+        return hair
+
+    # Continue nearby opaque hair colors into the concealed strip without
+    # sampling RGB from transparent pixels or repainting the existing hair.
+    _, labels = cv2.distanceTransformWithLabels(
+        (~solid).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_5,
+        labelType=cv2.DIST_LABEL_PIXEL,
+    )
+    colors = np.zeros((int(labels.max()) + 1, 3), dtype=np.uint8)
+    colors[labels[solid]] = rgba[:, :, :3][solid]
+    extension_rgb = cv2.GaussianBlur(colors[labels], (0, 0), sigmaX=margin)
+
+    coverage = cv2.dilate(jaw.astype(np.uint8) * 255, kernel)
+    coverage = cv2.GaussianBlur(coverage, (size, size), 0)
+    coverage[jaw] = 255
+    extension_rgb[coverage == 0] = 0
+    underlay = Image.fromarray(np.dstack((extension_rgb, coverage)))
+    hair.paste(Image.alpha_composite(underlay, crop), (x0, y0))
+    return hair
 
 
 def process_generated_to_canvas(image: Image.Image, w: int, h: int, box, blend: str, bg_hex: str,
