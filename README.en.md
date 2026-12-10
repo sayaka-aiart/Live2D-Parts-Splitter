@@ -17,7 +17,8 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
   - Automatically designs a 40–70 layer high-articulation Live2D plan (front/back splits, fine eye/mouth/hair separation, Multiply cast shadows, and X-rotation wrap-around parts such as ears and inner linings)
   - Also includes a one-click 43-layer universal preset and manual layer add / reorder / delete
 - **High-Res Smart Generation (`gemini-nano-banana-3`)**
-  - Supports `Original / 2K / 4K / 8K` output resolutions; Smart Resolution mode automatically generates small parts and soft shadows at `1K` to save API cost and time (toggleable)
+  - Set the **API generation size** (Auto / 1K / 2K / 4K / 8K) independently from the **PSD output size** (Original / 2K / 4K / 8K). Each layer can override the API size. Auto goes up to 4K
+  - Normal layers generated with Nano Banana 3 use transparent PNGs. Turn off **Transparent PNG** (透過PNG) to switch to chroma key
   - Supports [parallel batch generation of missing parts](#batch-generate-missing-parts), individual regeneration, and image clearing
   - Stops generation and displays the reason when Gemini reports a safety block
 - **Auto-Fit 1:1 Zoom Crops & Manual Adjustment**
@@ -52,6 +53,8 @@ Project ZIPs contain the source illustration, part images, and layer settings. T
 3. Click **Generate missing parts** (未生成を一括生成). Layers with an image are skipped.
 
 The batch limit is 50 requests per minute. A concurrency setting of 51 or higher raises the per-minute limit to that value.
+
+When generating a batch with Nano Banana 3, the app uploads shared references to the Gemini Files API once and reuses them within the batch. It attempts to delete the temporary files when the batch ends. If a file reference is unavailable, the app attaches the image directly.
 
 Clicking **Stop** (停止), receiving a Gemini safety block, or hitting a rate limit stops new requests. The app waits for requests already sent and saves any images they finish. To resume afterward, click **Generate missing parts** again.
 

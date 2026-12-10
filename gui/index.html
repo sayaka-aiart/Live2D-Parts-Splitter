@@ -527,16 +527,12 @@
       <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
       <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
     </datalist>
-    <select id="resolution" onchange="saveResolution()" title="API生成・PSD出力解像度">
-      <option value="orig">解像度: 元サイズ</option>
-      <option value="2K">解像度: 2K (長辺2048px)</option>
-      <option value="4K">解像度: 4K (長辺4096px)</option>
-      <option value="8K">解像度: 8K (長辺8192px)</option>
+    <select id="resolution" onchange="saveResolution()" title="PSD出力サイズ" aria-label="PSD出力サイズ">
+      <option value="orig">PSD: 元サイズ</option>
+      <option value="2K">PSD: 2K</option>
+      <option value="4K">PSD: 4K</option>
+      <option value="8K">PSD: 8K</option>
     </select>
-    <label style="font-size:11px;display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer;" title="小さいパーツ(顔・目・影等)を自動で1K生成にしてAPIコストと時間を節約（画質劣化なし）">
-      <input id="smartRes" type="checkbox" checked onchange="saveResolution()" />
-      節約(自動最適化)
-    </label>
     <div class="spacer"></div>
     <button id="btnRefreshComp" onclick="refreshComposite()">合成更新</button>
     <button id="btnExportPsd" class="success" onclick="exportPsd()">PSD書き出し (.psd)</button>
@@ -572,6 +568,22 @@
         <div class="btn-row" data-batch-lock>
           <button class="primary sm" onclick="runAiPlan()">AI自動設計 (40~70層)</button>
           <button class="sm" onclick="loadPreset()">汎用43層プリセット</button>
+        </div>
+        <div class="btn-row" data-batch-lock style="align-items:center;flex-wrap:wrap;">
+          <label for="apiResolution" style="font-size:11px;">API生成サイズ</label>
+          <select id="apiResolution" onchange="saveResolution()" style="padding:2px 6px;font-size:11px;">
+            <option value="auto">自動</option>
+            <option value="1K">1K</option>
+            <option value="2K">2K</option>
+            <option value="4K">4K</option>
+            <option value="8K">8K</option>
+          </select>
+          <label style="font-size:11px;white-space:nowrap;" title="自動時に小さいパーツや影のAPI生成サイズを抑えます">
+            <input id="smartRes" type="checkbox" checked onchange="saveResolution()" /> 節約
+          </label>
+          <label style="font-size:11px;white-space:nowrap;" title="Nano Banana 3の通常レイヤーに透過PNGを使います">
+            <input id="nativeAlpha" type="checkbox" checked onchange="saveResolution()" /> 透過PNG
+          </label>
         </div>
         <div class="btn-row">
           <label for="batchParallel" style="font-size:11px;">同時送信数</label>
@@ -650,8 +662,20 @@
               <option value="face_zoom">顔拡大 1:1 (face_zoom)</option>
               <option value="upper_crop">上半身 1:1 (upper_crop)</option>
               <option value="lower_crop">下半身 1:1 (lower_crop)</option>
+              <option value="parent_part">親パーツ (parent_part)</option>
             </select>
           </div>
+        </div>
+        <div class="field">
+          <label for="edApiResolution">このレイヤーのAPI生成サイズ</label>
+          <select id="edApiResolution" onchange="commitLayerEdit()">
+            <option value="inherit">全体設定を使用</option>
+            <option value="auto">自動</option>
+            <option value="1K">1K</option>
+            <option value="2K">2K</option>
+            <option value="4K">4K</option>
+            <option value="8K">8K</option>
+          </select>
         </div>
         <div class="field">
           <label>不透明度: <span id="edOpVal">255</span></label>
@@ -827,7 +851,9 @@ async function fetchState() {
   state = await api("/api/state");
   document.getElementById("chromaKey").value = state.chroma_key_hex || "#00FF00";
   document.getElementById("resolution").value = state.resolution || "orig";
+  document.getElementById("apiResolution").value = state.api_resolution || "auto";
   document.getElementById("smartRes").checked = state.smart_res !== false;
+  document.getElementById("nativeAlpha").checked = state.native_alpha !== false;
   document.getElementById("btnImportWs").style.display = state.has_workspace_parts ? "inline-block" : "none";
   document.getElementById("btnRestoreOrig").style.display = (state.is_apose && state.has_orig_backup) ? "inline-block" : "none";
   document.getElementById("btnApose").textContent = state.is_apose ? "Aポーズを再生成" : "Aポーズに変換 (Live2D用)";
@@ -858,16 +884,27 @@ function updateDimLabel() {
     (state.genai_installed ? " | google-genai OK" : " | google-genai 未導入");
 }
 
+function imageGenerationOptions() {
+  return {
+    api_key: document.getElementById("apiKey").value.trim(),
+    image_model: document.getElementById("imageModel").value.trim(),
+    resolution: document.getElementById("resolution").value,
+    api_resolution: document.getElementById("apiResolution").value,
+    smart_res: document.getElementById("smartRes").checked,
+    native_alpha: document.getElementById("nativeAlpha").checked,
+  };
+}
+
 async function saveResolution() {
-  state.resolution = document.getElementById("resolution").value;
-  state.smart_res = document.getElementById("smartRes").checked;
-  updateDimLabel();
+  const { resolution, api_resolution, smart_res, native_alpha } = imageGenerationOptions();
   await api("/api/update_state", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ resolution: state.resolution, smart_res: state.smart_res }),
+    body: JSON.stringify({ resolution, api_resolution, smart_res, native_alpha }),
   });
-  setStatus(`解像度を ${state.resolution === "orig" ? "元サイズ" : state.resolution} (${state.smart_res ? "スマート節約ON" : "全パーツ統一"}) に変更しました`);
+  Object.assign(state, { resolution, api_resolution, smart_res, native_alpha });
+  updateDimLabel();
+  setStatus("生成とPSDの設定を更新しました");
 }
 
 function renderLayerList() {
@@ -925,6 +962,7 @@ function renderInspector() {
   document.getElementById("edName").value = l.name_jp || "";
   document.getElementById("edBlend").value = l.blend_mode || "normal";
   document.getElementById("edCrop").value = l.crop_source || "full_body";
+  document.getElementById("edApiResolution").value = l.api_resolution || "inherit";
   document.getElementById("edOpacity").value = l.opacity ?? 255;
   document.getElementById("edOpVal").textContent = l.opacity ?? 255;
   document.getElementById("edTask").value = l.part_task || "";
@@ -950,6 +988,7 @@ async function commitLayerEdit() {
   l.name_jp = document.getElementById("edName").value;
   l.blend_mode = document.getElementById("edBlend").value;
   l.crop_source = document.getElementById("edCrop").value;
+  l.api_resolution = document.getElementById("edApiResolution").value;
   l.opacity = parseInt(document.getElementById("edOpacity").value, 10);
   l.part_task = document.getElementById("edTask").value;
   l.inpaint_instruction = document.getElementById("edInpaint").value;
@@ -1011,10 +1050,7 @@ async function splitSelectedPart(autoGenerate) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             id: cid,
-            api_key: document.getElementById("apiKey").value.trim(),
-            image_model: document.getElementById("imageModel").value.trim(),
-            resolution: document.getElementById("resolution").value,
-            smart_res: document.getElementById("smartRes").checked,
+            ...imageGenerationOptions(),
           }),
         });
         partVers[cid] = Date.now();
@@ -1325,10 +1361,7 @@ async function convertApose() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        api_key: document.getElementById("apiKey").value.trim(),
-        image_model: document.getElementById("imageModel").value.trim(),
-        resolution: document.getElementById("resolution").value,
-        smart_res: document.getElementById("smartRes").checked,
+        ...imageGenerationOptions(),
       }),
     });
     imgVer = Date.now();
@@ -1421,10 +1454,7 @@ async function generateSelectedPart() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         id: selectedId,
-        api_key: document.getElementById("apiKey").value.trim(),
-        image_model: document.getElementById("imageModel").value.trim(),
-        resolution: document.getElementById("resolution").value,
-        smart_res: document.getElementById("smartRes").checked,
+        ...imageGenerationOptions(),
       }),
     });
     partVers[selectedId] = Date.now();
@@ -1454,10 +1484,7 @@ async function batchGenerate() {
   if (!parallel.reportValidity()) return;
   const options = {
     parallel: parallel.valueAsNumber,
-    api_key: document.getElementById("apiKey").value.trim(),
-    image_model: document.getElementById("imageModel").value.trim(),
-    resolution: document.getElementById("resolution").value,
-    smart_res: document.getElementById("smartRes").checked,
+    ...imageGenerationOptions(),
   };
   setBatchControls(true);
   try {

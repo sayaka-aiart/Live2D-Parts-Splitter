@@ -97,6 +97,14 @@ STRICT RULES:
 4. OCCLUSION & WRAP-AROUND: {inpaint}
 """
 
+TEMPLATE_TRANSPARENT = """Isolate a Live2D rigging layer from the supplied character illustration.
+Target part: {task}
+Keep its original canvas framing, coordinates, scale, silhouette, line art, colors and shading.
+Return only the named part on a full-canvas transparent PNG. Preserve fine edges and intended partial transparency.
+Remove all other parts. Keep the part in its original position without centering or cropping it.
+Fill only the hidden regions needed for motion: {inpaint}
+"""
+
 TEMPLATE_MULTIPLY = """Edit the reference character illustration to generate a standalone Multiply-blend cast shadow layer for Live2D rigging.
 Shadow Target: {task}
 
@@ -267,6 +275,9 @@ Output strictly valid JSON:
 """
 
 
+API_RESOLUTIONS = ("auto", "1K", "2K", "4K", "8K")
+
+
 def default_state():
     return {
         "project_id": "",
@@ -274,7 +285,9 @@ def default_state():
         "source_exists": False,
         "width": 0,
         "height": 0,
-        "resolution": "orig",  # "orig", "2K", "4K", "8K"
+        "resolution": "orig",  # PSD canvas size
+        "api_resolution": "auto",
+        "native_alpha": True,
         "smart_res": True,     # Auto-select minimum needed API imageSize per part to save cost
         "chroma_key_hex": "#00FF00",
         "recommended_crops": {
@@ -287,29 +300,19 @@ def default_state():
     }
 
 
-def choose_api_image_size(target_long_px: int, requested_res: str, blend: str, smart_res: bool) -> str:
-    """
-    パーツの最終貼り付けサイズに応じて、画質を落とさずAPIコストを最小化する imageSize ("1K"|"2K"|"4K"|"8K") を決定する。
-    """
-    order = ["1K", "2K", "4K", "8K"]
-    max_cap = requested_res if requested_res in order else "1K"
-    if not smart_res:
-        return max_cap
-
-    # Shadows & highlights are soft gradients -> 1K is plenty up to 4K canvas
+def choose_api_image_size(target_long_px, requested_res, blend="normal"):
+    if requested_res not in API_RESOLUTIONS:
+        raise InvalidProject("API生成サイズが無効です")
+    if requested_res != "auto":
+        return requested_res
+    # High-resolution generation is available explicitly. Automatic sizing tops out at 4K.
     if blend in ("multiply", "add", "screen"):
-        needed = "1K" if target_long_px <= 2048 else "2K"
-    elif target_long_px <= 1024:
-        needed = "1K"
-    elif target_long_px <= 2048:
-        needed = "2K"
-    elif target_long_px <= 4096:
-        needed = "4K"
-    else:
-        needed = "8K"
-
-    # Never exceed user's requested max resolution
-    return order[min(order.index(needed), order.index(max_cap))]
+        return "1K" if target_long_px <= 2048 else "2K"
+    if target_long_px <= 1024:
+        return "1K"
+    if target_long_px <= 2048:
+        return "2K"
+    return "4K"
 
 
 def get_target_canvas_size(st, override_res=None):
@@ -442,7 +445,7 @@ def hex_to_rgb(h: str):
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 
 
-def make_part_square_ref(part_path: str, tw: int, th: int, bg_hex: str):
+def make_part_square_ref(part_path: str, tw: int, th: int, bg_hex: str, transparent=False):
     """すでに生成済みのパーツ画像を、そのパーツを囲む正方形領域(1:1)で切り出してクロマキー合成する"""
     img = Image.open(part_path).convert("RGBA")
     if img.size != (tw, th):
@@ -461,6 +464,8 @@ def make_part_square_ref(part_path: str, tw: int, th: int, bg_hex: str):
     sy0 = max(0, min(th - side, cy - side // 2))
 
     crop_rgba = img.crop((sx0, sy0, sx0 + side, sy0 + side))
+    if transparent:
+        return crop_rgba, (sx0, sy0, side)
     bg_rgb = hex_to_rgb(bg_hex)
     bg = Image.new("RGBA", (side, side), (*bg_rgb, 255))
     ref_rgb = Image.alpha_composite(bg, crop_rgba).convert("RGB")
@@ -581,6 +586,35 @@ def crop_reference(full_bg, crop_box, bg_hex):
     return crop
 
 
+# These ratios are shared by the image models offered in the GUI.
+FULL_IMAGE_RATIOS = ((1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9))
+
+
+def pad_to_model_aspect(image, background):
+    w, h = image.size
+    rw, rh = min(FULL_IMAGE_RATIOS, key=lambda pair: abs(math.log(w * pair[1] / (h * pair[0]))))
+    unit = max(math.ceil(w / rw), math.ceil(h / rh))
+    pw, ph = unit * rw, unit * rh
+    x, y = (pw - w) // 2, (ph - h) // 2
+    frame = (x / pw, y / ph, (x + w) / pw, (y + h) / ph)
+    if (pw, ph) == (w, h):
+        return image, f"{rw}:{rh}", None
+    padded = Image.new(image.mode, (pw, ph), background)
+    padded.paste(image, (x, y))
+    return padded, f"{rw}:{rh}", frame
+
+
+def resize_generated_image(image, size, frame=None):
+    box = None
+    if frame:
+        w, h = image.size
+        box = (frame[0] * w, frame[1] * h, frame[2] * w, frame[3] * h)
+        x0, y0, x1, y1 = rounded = tuple(round(edge) for edge in box)
+        if (x1 - x0, y1 - y0) == size and all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(box, rounded)):
+            return image.crop(rounded)
+    return image.resize(size, Image.Resampling.LANCZOS, box=box)
+
+
 def build_bg_and_crops(st, project_dir=None):
     project_dir = PROJ_DIR if project_dir is None else project_dir
     if not os.path.exists(os.path.join(project_dir, "source.png")):
@@ -642,6 +676,8 @@ def validate_layers(layers):
                 raise InvalidProject("レイヤー設定が無効です")
         if not isinstance(layer.get("name_jp"), str):
             raise InvalidProject("レイヤー名がありません")
+        if layer.get("api_resolution", "inherit") not in ("inherit", *API_RESOLUTIONS):
+            raise InvalidProject("レイヤーのAPI生成サイズが無効です")
         for field, low, high in (
             ("offset_x", -1_000_000, 1_000_000), ("offset_y", -1_000_000, 1_000_000),
             ("scale", 0.1, 3), ("opacity", 0, 255),
@@ -694,8 +730,10 @@ def validate_zip_project(staged):
         raise InvalidProject("プロジェクト名またはIDが無効です")
     if type(st["source_exists"]) is not bool:
         raise InvalidProject("元画像の設定が無効です")
-    if st["resolution"] not in ("orig", "2K", "4K", "8K"):
+    if st["resolution"] not in ("orig", "2K", "4K", "8K") or st["api_resolution"] not in API_RESOLUTIONS:
         raise InvalidProject("解像度設定が無効です")
+    if type(st["native_alpha"]) is not bool:
+        raise InvalidProject("透過PNGの設定が無効です")
     if "updated_at" in st and not valid_number(st["updated_at"], 0, 253402300799):
         raise InvalidProject("更新日時が無効です")
 
@@ -875,9 +913,115 @@ def request_gemini(api_key, model, payload, timeout, attempts=1):
     raise GeminiError(error)
 
 
+GEMINI_HOST = "generativelanguage.googleapis.com"
+
+
+def upload_batch_reference(api_key, reference):
+    png = base64.b64decode(reference)
+    headers = {
+        "x-goog-api-key": api_key,
+        "X-Goog-Upload-Protocol": "resumable",
+        "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Length": str(len(png)),
+        "X-Goog-Upload-Header-Content-Type": "image/png",
+    }
+    try:
+        session = requests.post(
+            f"https://{GEMINI_HOST}/upload/v1beta/files",
+            headers=headers, json={"file": {"display_name": "Live2D batch reference"}},
+            timeout=20, allow_redirects=False,
+        )
+        if session.status_code == 429:
+            raise GeminiError("Gemini Files APIの送信上限に達しました (HTTP 429)")
+        upload_url = session.headers.get("X-Goog-Upload-URL", "")
+        parsed = urlparse(upload_url)
+        if (
+            not 200 <= session.status_code < 300
+            or parsed.scheme != "https" or parsed.netloc != GEMINI_HOST
+            or not parsed.path.startswith("/upload/")
+        ):
+            return None, None
+        uploaded = requests.post(
+            upload_url, data=png, timeout=60, allow_redirects=False,
+            headers={"X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize"},
+        )
+        if uploaded.status_code == 429:
+            raise GeminiError("Gemini Files APIの送信上限に達しました (HTTP 429)")
+        if not 200 <= uploaded.status_code < 300:
+            return None, None
+        file = uploaded.json().get("file") or {}
+        name, uri = file.get("name", ""), file.get("uri", "")
+        if not isinstance(name, str) or not re.fullmatch(r"files/[A-Za-z0-9_-]+", name):
+            return None, None
+        if uri != f"https://{GEMINI_HOST}/v1beta/{name}" or file.get("state") not in (None, "ACTIVE"):
+            return name, None
+        return name, uri
+    except (requests.RequestException, ValueError, AttributeError):
+        return None, None
+
+
+def delete_batch_reference(api_key, name):
+    try:
+        response = requests.delete(
+            f"https://{GEMINI_HOST}/v1beta/{name}",
+            headers={"x-goog-api-key": api_key}, timeout=5, allow_redirects=False,
+        )
+        return 200 <= response.status_code < 300 or response.status_code == 404
+    except requests.RequestException:
+        return False
+
+
+def call_transparent_image(api_key, model, prompt, image, aspect, resolution, file_uri):
+    if model != "gemini-nano-banana-3":
+        raise GeminiError("透過PNG生成には Nano Banana 3 を選択してください")
+    reference = {"type": "image", "mime_type": "image/png"}
+    if file_uri:
+        reference["uri"] = file_uri
+    else:
+        reference["data"] = image if isinstance(image, str) else pil_to_b64_png(image)
+    response_format = {
+        "type": "image", "background": "transparent", "mime_type": "image/png", "aspect_ratio": aspect,
+    }
+    if resolution in ("1K", "2K", "4K", "8K"):
+        response_format["image_size"] = resolution
+    try:
+        response = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            headers={"x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
+            json={
+                "model": model, "input": [reference, {"type": "text", "text": prompt}],
+                "response_format": response_format, "store": False,
+            },
+            timeout=300, allow_redirects=False,
+        )
+    except requests.RequestException:
+        raise GeminiError("Gemini APIに接続できませんでした") from None
+
+    if response.status_code != 200:
+        raise GeminiError(f"Gemini APIリクエストに失敗しました (HTTP {response.status_code})")
+    try:
+        interaction = response.json()
+    except ValueError:
+        raise GeminiError("Gemini APIの応答を読み込めませんでした") from None
+    if not isinstance(interaction, dict) or interaction.get("status") != "completed":
+        raise GeminiError("Geminiの透過画像生成が完了しませんでした")
+    for step in interaction.get("steps") or []:
+        if step.get("type") == "model_output":
+            for item in step.get("content") or []:
+                if item.get("type") == "image" and item.get("data"):
+                    try:
+                        return Image.open(BytesIO(base64.b64decode(item["data"])), formats=["PNG"])
+                    except (OSError, ValueError):
+                        raise GeminiError("Gemini APIから返されたPNGを読み込めませんでした") from None
+    raise GeminiError("Gemini APIから透過画像が返されませんでした")
+
+
 def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image | str, aspect: str,
                       resolution: str = "orig", temperature: float = 0.25,
-                      *, attempts=3, decode=True) -> Image.Image:
+                      *, attempts=3, decode=True, transparent=False, file_uri=None) -> Image.Image:
+    if transparent:
+        return call_transparent_image(api_key, model, prompt, img, aspect, resolution, file_uri)
+
     img_cfg = {"aspectRatio": aspect}
     # Select a supported API size before sending the request. PSD size is set separately.
     if model == "gemini-2.5-flash-image":
@@ -887,11 +1031,15 @@ def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image | 
     if resolution in ("1K", "2K", "4K", "8K"):
         img_cfg["imageSize"] = resolution
 
+    reference = (
+        {"fileData": {"mimeType": "image/png", "fileUri": file_uri}} if file_uri else
+        {"inline_data": {"mime_type": "image/png", "data": img if isinstance(img, str) else pil_to_b64_png(img)}}
+    )
     payload = {
         "contents": [{
             "parts": [
                 {"text": prompt},
-                {"inline_data": {"mime_type": "image/png", "data": img if isinstance(img, str) else pil_to_b64_png(img)}},
+                reference,
             ]
         }],
         "generationConfig": {
@@ -964,9 +1112,9 @@ def load_layer_items_bottom_to_top(st, target_w=None, target_h=None, use_preview
                         scaled = img.resize((nw, nh), Image.Resampling.BILINEAR if use_preview_cache else Image.Resampling.LANCZOS)
                         px = int(round(cx - cx * sc + ox))
                         py = int(round(cy - cy * sc + oy))
-                        canvas.paste(scaled, (px, py), scaled)
+                        canvas.paste(scaled, (px, py))
                     else:
-                        canvas.paste(img, (ox, oy), img)
+                        canvas.paste(img, (ox, oy))
                     img = canvas
             rgba = np.array(img)
         items.append({
@@ -979,7 +1127,7 @@ def load_layer_items_bottom_to_top(st, target_w=None, target_h=None, use_preview
     return items
 
 
-def prepare_part_reference(st, layer, resolution, smart_res, references):
+def prepare_part_reference(st, layer, resolution, smart_res, references, transparent=False, api_resolution="auto"):
     bg_hex = st.get("chroma_key_hex", "#00FF00")
     blend = layer.get("blend_mode", "normal")
     tw, th = get_target_canvas_size(st, resolution)
@@ -988,61 +1136,92 @@ def prepare_part_reference(st, layer, resolution, smart_res, references):
     parent_id = layer.get("source_part_id")
     parent_path = os.path.join(PARTS_OUT_DIR, f"{parent_id}.png")
 
+    frame = None
     if parent_id and os.path.isfile(parent_path):
-        ref_img, box = make_part_square_ref(parent_path, tw, th, bg_hex)
+        ref_img, box = make_part_square_ref(parent_path, tw, th, bg_hex, transparent=transparent)
         reference = pil_to_b64_png(ref_img)
         aspect = "1:1"
     else:
-        cache_key = crop_key if crop_settings else "full_body"
+        cache_key = (crop_key if crop_settings else "full_body", transparent)
         if cache_key not in references:
-            full_bg = load_chroma_background(PROJ_DIR, bg_hex)
+            if transparent:
+                with Image.open(os.path.join(PROJ_DIR, "source.png")) as source:
+                    full_bg = source.convert("RGBA")
+            else:
+                full_bg = load_chroma_background(PROJ_DIR, bg_hex)
             if crop_settings:
                 ref_box = compute_crop_box(crop_settings, *full_bg.size)
-                full_bg = crop_reference(full_bg, ref_box, bg_hex)
-            references[cache_key] = pil_to_b64_png(full_bg)
-        reference = references[cache_key]
-        if crop_settings:
-            box = compute_crop_box(crop_settings, tw, th)
-            aspect = "1:1"
-        else:
-            box = None
-            w, h = st["width"], st["height"]
-            aspect = "9:16" if h > w * 1.4 else ("16:9" if w > h * 1.4 else "1:1")
+                if transparent:
+                    x, y, side = ref_box
+                    full_bg = full_bg.crop((x, y, x + side, y + side))
+                else:
+                    full_bg = crop_reference(full_bg, ref_box, bg_hex)
+                reference_aspect, reference_frame = "1:1", None
+            else:
+                fill = (0, 0, 0, 0) if transparent else hex_to_rgb(bg_hex)
+                full_bg, reference_aspect, reference_frame = pad_to_model_aspect(full_bg, fill)
+            references[cache_key] = (pil_to_b64_png(full_bg), reference_aspect, reference_frame)
+        reference, aspect, frame = references[cache_key]
+        box = compute_crop_box(crop_settings, tw, th) if crop_settings else None
 
     task = layer.get("part_task", "")
-    if blend == "multiply":
+    if transparent:
+        prompt = TEMPLATE_TRANSPARENT.format(task=task, inpaint=layer.get("inpaint_instruction", ""))
+    elif blend == "multiply":
         prompt = TEMPLATE_MULTIPLY.format(task=task)
     elif blend in ("add", "screen"):
         prompt = TEMPLATE_ADD.format(task=task)
     else:
         prompt = TEMPLATE_NORMAL.format(task=task, bg_hex=bg_hex, inpaint=layer.get("inpaint_instruction", ""))
-    api_size = choose_api_image_size(box[2] if box else max(tw, th), resolution, blend, smart_res)
-    return reference, prompt, aspect, api_size, box, tw, th, blend, bg_hex
+    target_long = box[2] if smart_res and box else max(tw, th)
+    api_size = choose_api_image_size(target_long, api_resolution, blend if smart_res else "normal")
+    return reference, prompt, aspect, api_size, box, tw, th, blend, bg_hex, frame
 
 
 def generate_layer_image(st, layer, body, batch=None):
     resolution = body.get("resolution") or st.get("resolution", "orig")
     smart_res = body.get("smart_res", st.get("smart_res", True))
+    api_resolution = layer.get("api_resolution", "inherit")
+    if api_resolution == "inherit":
+        api_resolution = body.get("api_resolution", st.get("api_resolution", "auto"))
+    if api_resolution not in API_RESOLUTIONS:
+        raise InvalidProject("API生成サイズが無効です")
+    model = body.get("image_model") or "gemini-nano-banana-3"
+    transparent = (
+        model == "gemini-nano-banana-3" and layer.get("blend_mode", "normal") == "normal"
+        and body.get("native_alpha", st.get("native_alpha", True))
+    )
     with PROJECT_LOCK:
         if batch and batch.stop_event.is_set():
             return None
-        reference, prompt, aspect, api_size, box, tw, th, blend, bg_hex = prepare_part_reference(
-            st, layer, resolution, smart_res, batch.references if batch else {},
+        reference, prompt, aspect, api_size, box, tw, th, blend, bg_hex, frame = prepare_part_reference(
+            st, layer, resolution, smart_res, batch.references if batch else {}, transparent, api_resolution,
         )
-    if batch and not acquire_batch_send_slot(batch.stop_event, batch.requests_per_minute):
-        return None
+    file_uri = None
+    if batch:
+        if model == "gemini-nano-banana-3" and not layer.get("source_part_id"):
+            file_uri = batch.reference_uri(body["api_key"], reference, layer, transparent)
+        if not acquire_batch_send_slot(batch.stop_event, batch.requests_per_minute):
+            return None
     image = call_gemini_image(
-        body["api_key"], body.get("image_model") or "gemini-nano-banana-3", prompt, reference, aspect,
-        api_size, float(body.get("temperature", 0.25)), attempts=1 if batch else 3, decode=False,
+        body["api_key"], model, prompt, reference, aspect, api_size,
+        float(body.get("temperature", 0.25)), attempts=1 if batch else 3, decode=False,
+        transparent=transparent, file_uri=file_uri,
     )
     lid = layer["id"]
     with image, PROJECT_LOCK:
-        with image.convert("RGB") as rgb:
-            output = process_generated_to_canvas(rgb, tw, th, box, blend, bg_hex)
+        with image.convert("RGBA" if transparent else "RGB") as pixels:
+            if transparent:
+                alpha_min, alpha_max = pixels.getchannel("A").getextrema()
+                if alpha_min == 255 or alpha_max == 0:
+                    raise GeminiError("Geminiから有効な透過レイヤーが返されませんでした")
+            output = process_generated_to_canvas(
+                pixels, tw, th, box, blend, bg_hex, preserve_alpha=transparent, frame=frame,
+            )
             with output, tempfile.TemporaryDirectory(prefix=".generate-", dir=PROJ_DIR) as scratch:
                 raw = Path(scratch) / "raw.png"
                 part = Path(scratch) / "part.png"
-                rgb.save(raw)
+                pixels.save(raw)
                 output.save(part)
                 raw.replace(Path(RAW_OUT_DIR) / f"{lid}.png")
                 part.replace(Path(PARTS_OUT_DIR) / f"{lid}.png")
@@ -1082,6 +1261,23 @@ class GenerationBatch:
         self.stop_event = threading.Event()
         self.error = None
         self.references = {}
+        self.reference_files = {}
+        self.reference_counts = {}
+        self.upload_lock = threading.Lock()
+
+    def reference_uri(self, api_key, reference, layer, transparent):
+        if self.reference_counts.get((layer.get("crop_source", "full_body"), transparent), 0) < 2:
+            return None
+        with self.upload_lock:
+            if self.stop_event.is_set():
+                return None
+            if reference not in self.reference_files:
+                try:
+                    self.reference_files[reference] = upload_batch_reference(api_key, reference)
+                except GeminiError:
+                    self.stop_event.set()
+                    raise
+            return self.reference_files[reference][1]
 
     def snapshot(self):
         with BATCH_RATE_LOCK:
@@ -1095,6 +1291,11 @@ class GenerationBatch:
         }
 
     def run(self, st, layers, body):
+        uses_alpha = body.get("native_alpha", st.get("native_alpha", True))
+        for layer in layers:
+            if not layer.get("source_part_id"):
+                key = (layer.get("crop_source", "full_body"), bool(uses_alpha and layer.get("blend_mode", "normal") == "normal"))
+                self.reference_counts[key] = self.reference_counts.get(key, 0) + 1
         pending = iter(layers)
 
         def worker():
@@ -1131,7 +1332,11 @@ class GenerationBatch:
                     self.error = "一括生成の処理を開始できませんでした"
                 self.stop_event.set()
         finally:
+            for name, _ in self.reference_files.values():
+                if name and not delete_batch_reference(body["api_key"], name):
+                    print("Gemini Files APIの一時ファイルを削除できませんでした。サービス側の自動削除を待ちます。", flush=True)
             with PROJECT_LOCK:
+                self.reference_files.clear()
                 self.references.clear()
                 self.running = False
 
@@ -1394,6 +1599,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/batch/start":
                 api_key = body.get("api_key") or os.environ.get("GEMINI_API_KEY", "")
                 parallel = body.get("parallel")
+                if "api_resolution" in body and body["api_resolution"] not in API_RESOLUTIONS:
+                    raise InvalidProject("API生成サイズが無効です")
                 if not api_key:
                     raise InvalidProject("Gemini APIキーを入力してください")
                 if type(parallel) is not int or not 1 <= parallel <= MAX_BATCH_PARALLEL:
@@ -1523,7 +1730,6 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/convert_apose":
                 api_key = body.get("api_key") or os.environ.get("GEMINI_API_KEY", "")
                 image_model = body.get("image_model") or "gemini-nano-banana-3"
-                resolution = body.get("resolution") or "orig"
                 if not api_key:
                     self.send_json({"ok": False, "error": "Gemini APIキーを入力してください"}, 400)
                     return
@@ -1540,16 +1746,17 @@ class Handler(BaseHTTPRequestHandler):
                 w, h = orig_img.size
                 bg = Image.new("RGBA", (w, h), (*bg_rgb, 255))
                 ref_bg = Image.alpha_composite(bg, orig_img).convert("RGB")
-                aspect = "9:16" if h > w * 1.4 else ("16:9" if w > h * 1.4 else "1:1")
+                ref_bg, aspect, frame = pad_to_model_aspect(ref_bg, bg_rgb)
 
                 prompt = TEMPLATE_APOSE.format(bg_hex=bg_hex)
-                gen_rgb = call_gemini_image(api_key, image_model, prompt, ref_bg, aspect, resolution, temperature=0.3)
+                api_size = choose_api_image_size(max(w, h), body.get("api_resolution", st.get("api_resolution", "auto")))
+                gen_rgb = call_gemini_image(api_key, image_model, prompt, ref_bg, aspect, api_size, temperature=0.3)
 
                 if not os.path.exists(orig_path):
                     orig_img.save(orig_path)
                 gen_rgb.save(os.path.join(RAW_OUT_DIR, "source_apose_raw.png"))
-                tw, th = get_target_canvas_size(st, resolution)
-                resized = np.array(gen_rgb.resize((tw, th), Image.Resampling.LANCZOS))
+                tw, th = orig_img.size
+                resized = np.array(resize_generated_image(gen_rgb, (tw, th), frame))
                 rgba_arr = chroma_key_to_rgba(resized, bg_hex)
                 apose_rgba = Image.fromarray(rgba_arr, "RGBA")
                 apose_rgba.save(os.path.join(PROJ_DIR, "source.png"))
@@ -1578,20 +1785,31 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/update_state":
                 st = load_state()
+                old_background = st["chroma_key_hex"], st["recommended_crops"]
                 if "layers" in body:
                     validate_layers(body["layers"])
                     st["layers"] = body["layers"]
                 if "chroma_key_hex" in body:
                     st["chroma_key_hex"] = body["chroma_key_hex"]
                 if "resolution" in body:
+                    if body["resolution"] not in ("orig", "2K", "4K", "8K"):
+                        raise InvalidProject("PSD出力サイズが無効です")
                     st["resolution"] = body["resolution"]
+                if "api_resolution" in body:
+                    if body["api_resolution"] not in API_RESOLUTIONS:
+                        raise InvalidProject("API生成サイズが無効です")
+                    st["api_resolution"] = body["api_resolution"]
+                if "native_alpha" in body:
+                    if type(body["native_alpha"]) is not bool:
+                        raise InvalidProject("透過PNGの設定が無効です")
+                    st["native_alpha"] = body["native_alpha"]
                 if "smart_res" in body:
                     st["smart_res"] = bool(body["smart_res"])
                 if "recommended_crops" in body:
                     validate_crops(body["recommended_crops"])
                     st["recommended_crops"] = body["recommended_crops"]
                 save_state(st)
-                if st.get("source_exists"):
+                if st.get("source_exists") and old_background != (st["chroma_key_hex"], st["recommended_crops"]):
                     build_bg_and_crops(st)
                 self.send_json({"ok": True})
                 return
@@ -1819,7 +2037,8 @@ class Handler(BaseHTTPRequestHandler):
                     if abs(img.size[0] - img.size[1]) / max(img.size) < 0.15:
                         box = compute_crop_box(st["recommended_crops"][crop_key], w, h)
 
-                if auto_key:
+                has_alpha = blend == "normal" and img.convert("RGBA").getchannel("A").getextrema()[0] < 255
+                if auto_key and not has_alpha:
                     out_rgba = process_generated_to_canvas(img.convert("RGB"), w, h, box, blend, bg_hex)
                 else:
                     rgba = img.convert("RGBA")
@@ -1880,21 +2099,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": False, "error": "処理中にエラーが発生しました"}, 500)
 
 
-def process_generated_to_canvas(gen_rgb: Image.Image, w: int, h: int, box, blend: str, bg_hex: str) -> Image.Image:
-    if box is not None:
-        x0, y0, size = box
-        resized = np.array(gen_rgb.resize((size, size), Image.Resampling.LANCZOS))
+def process_generated_to_canvas(image: Image.Image, w: int, h: int, box, blend: str, bg_hex: str,
+                                preserve_alpha=False, frame=None) -> Image.Image:
+    size = (box[2], box[2]) if box else (w, h)
+    pixels = resize_generated_image(image, size, frame)
+    if preserve_alpha:
+        part_img = pixels
     else:
-        resized = np.array(gen_rgb.resize((w, h), Image.Resampling.LANCZOS))
-
-    if blend == "multiply":
-        rgba_arr = white_bg_shadow_to_rgba(resized)
-    elif blend in ("add", "screen"):
-        rgba_arr = black_bg_highlight_to_rgba(resized)
-    else:
-        rgba_arr = chroma_key_to_rgba(resized, bg_hex)
-
-    part_img = Image.fromarray(rgba_arr, "RGBA")
+        resized = np.array(pixels)
+        if blend == "multiply":
+            rgba_arr = white_bg_shadow_to_rgba(resized)
+        elif blend in ("add", "screen"):
+            rgba_arr = black_bg_highlight_to_rgba(resized)
+        else:
+            rgba_arr = chroma_key_to_rgba(resized, bg_hex)
+        part_img = Image.fromarray(rgba_arr, "RGBA")
     if box is not None:
         x0, y0, size = box
         canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
