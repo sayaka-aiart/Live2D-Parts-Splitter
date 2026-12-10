@@ -696,6 +696,7 @@
         </div>
         <div class="btn-row">
           <button onclick="copyPrompt()">プロンプトをコピー</button>
+          <button id="btnDecompBackHair" class="primary sm" onclick="decomposeBackHair()" style="display:none;" title="生成済みの前髪・横髪を参照画像から先に消してから後ろ髪を生成します（前髪の映り込みを根本防止）">前髪抜き参照で後ろ髪生成</button>
         </div>
 
         <div class="section-title" style="margin-top:6px;">
@@ -971,6 +972,10 @@ function renderInspector() {
   document.getElementById("edOffY").value = l.offset_y || 0;
   document.getElementById("edScale").value = Math.round((l.scale ?? 1.0) * 100);
   document.getElementById("btnGenOne").textContent = l.has_image ? "↻ このパーツを再生成" : "このパーツをAPI生成";
+  const lidLow = (l.id || "").toLowerCase();
+  const jpLow = (l.name_jp || "").toLowerCase();
+  const isBackHair = !lidLow.includes("twintail") && !jpLow.includes("ツインテ") && !lidLow.includes("ribbon") && !jpLow.includes("リボン") && (lidLow.includes("hair_back") || jpLow.includes("後ろ髪") || jpLow.includes("後頭部"));
+  document.getElementById("btnDecompBackHair").style.display = isBackHair ? "inline-block" : "none";
 }
 
 async function persistLayers(andComposite = false) {
@@ -1081,6 +1086,34 @@ async function clearSelectedPartImage() {
   await fetchState();
   await refreshComposite();
   setStatus("選択レイヤーの画像をクリアしました。");
+}
+
+async function decomposeBackHair() {
+  if (!selectedId) return;
+  try {
+    showLoading("前髪・横髪を除去した参照画像から後ろ髪を生成中...");
+    const res = await api("/api/decompose_back_hair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: selectedId,
+        api_key: document.getElementById("apiKey").value.trim(),
+        image_model: document.getElementById("imageModel").value.trim(),
+        resolution: document.getElementById("resolution").value,
+        smart_res: document.getElementById("smartRes").checked,
+      }),
+    });
+    partVers[selectedId] = Date.now();
+    imgVer = Date.now();
+    await fetchState();
+    await refreshComposite();
+    setStatus(`前髪抜き参照から後ろ髪を生成しました！`);
+  } catch (e) {
+    alert("レイヤー分解生成エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+  } finally {
+    hideLoading();
+  }
 }
 
 async function toggleVis(id, vis) {

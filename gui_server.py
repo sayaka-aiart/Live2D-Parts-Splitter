@@ -106,6 +106,16 @@ Remove all other parts. Keep the part in its original position without centering
 Fill only the hidden regions needed for motion: {inpaint}
 """
 
+BACK_HAIR_PRESET_ID = "057_hair_back"
+TEMPLATE_REAR_HAIR = """Paint the hidden rear hair base for a front-view Live2D head.
+Use the reference for head position, scale, and hair colors. The requested layer is the compact hair shape behind the face and ears.
+
+Shape: {task}
+Hidden interior: {inpaint}
+Use softly shaded hair with uninterrupted strands inside the shape. Keep the front-facing fringe, foreground hair strands, ponytails, and accessories completely outside this layer.
+Return the full original canvas with {background} everywhere outside the rear-hair shape.
+"""
+
 TEMPLATE_MULTIPLY = """Edit the reference character illustration to generate a standalone Multiply-blend cast shadow layer for Live2D rigging.
 Shadow Target: {task}
 
@@ -154,11 +164,11 @@ UNIVERSAL_PRESET_LAYERS = [
      "Isolate ONLY the central bangs locks falling over the center of the forehead and between the eyes, WITHOUT hairpins, hair highlights, or side locks.",
      "Complete the top roots smoothly behind the hat and remove hairpins."),
     ("006_side_hair_l", "横髪_向かって左", "head_crop", "normal",
-     "Isolate ONLY the face-framing side hair locks on the VIEWER'S LEFT side of the face.",
-     "Complete top roots smoothly behind the bangs/hat."),
+     "Isolate ONLY the face-framing side hair on the VIEWER'S LEFT. Remove every hairpin, bobby pin, crossed clip, ribbon, and other ornament, including pieces laid directly over these locks.",
+     "Repaint the hair hidden under each removed accessory with continuous matching strands, color, and shading. Leave no accessory outline or colored mark in the hair, and complete the roots behind the bangs and hat."),
     ("007_side_hair_r", "横髪_向かって右", "head_crop", "normal",
-     "Isolate ONLY the face-framing side hair locks on the VIEWER'S RIGHT side of the face.",
-     "Complete top roots smoothly behind the bangs/hat."),
+     "Isolate ONLY the face-framing side hair on the VIEWER'S RIGHT. Remove every hairpin, bobby pin, crossed clip, ribbon, and other ornament, including pieces laid directly over these locks.",
+     "Repaint the hair hidden under each removed accessory with continuous matching strands, color, and shading. Leave no accessory outline or colored mark in the hair, and complete the roots behind the bangs and hat."),
     ("008_shadow_bangs", "影_前髪落ち影", "face_zoom", "multiply",
      "Generate ONLY the soft cast shadow that the front bangs and side hair cast onto the forehead, upper cheeks, and temples.", ""),
 
@@ -302,9 +312,9 @@ UNIVERSAL_PRESET_LAYERS = [
      "Add a small top overlap margin for 2D rigging and extend the ankle slightly into the shoe cuff."),
 
     # --- Back Hair & Back Accessories (2) ---
-    ("057_hair_back", "後ろ髪", "head_crop", "normal",
-     "Isolate ONLY the back hair and rear-head dome situated behind the head and neck (and side twintails if not separate). COMPLETELY REMOVE all front bangs, forehead hair strands, cheek-framing side locks, hairpins, and hair ribbons (they are on separate front layers).",
-     "Paint the area behind the face and forehead as a smooth, solid, softly shaded interior back-hair mass with NO front bang tips or dangling side locks, extending smoothly behind the face and neck."),
+    (BACK_HAIR_PRESET_ID, "後ろ髪", "head_crop", "normal",
+     "Draw one compact, rounded rear-hair base, from the rear crown to the nape. Keep its silhouette within the head's width, behind both ears. End at the upper neck just below the chin and above the shoulders, with a short, softly rounded nape edge. Omit both twintails and their roots, all long hanging hair, bangs, cheek-framing strands, clips, and ribbons.",
+     "Paint solid opaque hair throughout the closed silhouette, including the area hidden by the forehead, eyes, cheeks, and jaw. Carry the fill smoothly down to the nape. Preserve a continuous interior under the face, with no cutout, drawn fringe, or face-shaped opening."),
     ("058_back_acc", "背面パーツ_羽・尻尾等", "full_body", "normal",
      "Isolate ONLY back accessories such as wings, tail, or back cape, keeping exact original angle and silhouette.",
      "Extend inner roots slightly behind the back/shoulders."),
@@ -1221,7 +1231,18 @@ def prepare_part_reference(st, layer, resolution, smart_res, references, transpa
         box = compute_crop_box(crop_settings, tw, th) if crop_settings else None
 
     task = layer.get("part_task", "")
-    if transparent:
+    lid_low = (layer.get("id") or "").lower()
+    jp_low = (layer.get("name_jp") or "").lower()
+    is_rear_hair = (
+        blend == "normal"
+        and "twintail" not in lid_low and "ツインテ" not in jp_low
+        and "ribbon" not in lid_low and "リボン" not in jp_low
+        and (layer["id"] == BACK_HAIR_PRESET_ID or "hair_back" in lid_low or "後ろ髪" in jp_low or "後頭部" in jp_low)
+    )
+    if is_rear_hair:
+        background = "transparent pixels" if transparent else f"flat solid {bg_hex}"
+        prompt = TEMPLATE_REAR_HAIR.format(task=task, inpaint=layer.get("inpaint_instruction", ""), background=background)
+    elif transparent:
         prompt = TEMPLATE_TRANSPARENT.format(task=task, inpaint=layer.get("inpaint_instruction", ""))
     elif blend == "multiply":
         prompt = TEMPLATE_MULTIPLY.format(task=task)
@@ -1648,7 +1669,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             body = self.read_json_body()
-            if path in ("/api/generate_part", "/api/split_part", "/api/clear_part_image", "/api/upload_part_image"):
+            if path in ("/api/generate_part", "/api/split_part", "/api/clear_part_image", "/api/upload_part_image", "/api/decompose_back_hair"):
                 if not valid_image_id(body.get("id")):
                     raise InvalidProject("レイヤーIDが無効です")
 
@@ -2069,6 +2090,145 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.exists(p):
                     os.remove(p)
                 self.send_json({"ok": True, "id": lid})
+                return
+
+            if path == "/api/decompose_back_hair":
+                api_key = body.get("api_key") or os.environ.get("GEMINI_API_KEY", "")
+                image_model = body.get("image_model") or "gemini-nano-banana-3"
+                if not api_key:
+                    raise InvalidProject("Gemini APIキーを入力してください")
+                st = load_state()
+                lid = body["id"]
+                layer = next((l for l in st["layers"] if l["id"] == lid), None)
+                if not layer:
+                    self.send_json({"ok": False, "error": "レイヤーが見つかりません"}, 404)
+                    return
+                if not st.get("source_exists") or not os.path.isfile(os.path.join(PROJ_DIR, "source.png")):
+                    raise InvalidProject("先にイラストをアップロードしてください")
+
+                resolution = body.get("resolution") or st.get("resolution", "orig")
+                smart_res = body.get("smart_res", st.get("smart_res", True))
+                api_resolution = layer.get("api_resolution", "inherit")
+                if api_resolution == "inherit":
+                    api_resolution = body.get("api_resolution", st.get("api_resolution", "auto"))
+
+                import cv2
+                bg_hex = st.get("chroma_key_hex", "#00FF00")
+                bg_rgb = np.array(hex_to_rgb(bg_hex), dtype=np.uint8)
+                tw, th = get_target_canvas_size(st, resolution)
+                crop_key = layer.get("crop_source", "head_crop")
+                crop_settings = st.get("recommended_crops", {}).get(crop_key) or st.get("recommended_crops", {}).get("head_crop")
+                full_bg = load_chroma_background(PROJ_DIR, bg_hex)
+                fw, fh = full_bg.size
+                bg_arr = np.array(full_bg)
+
+                # Erase already-generated front bangs, side locks & hair accessories from the reference image
+                # so the image model cannot copy front bangs onto the back-hair layer!
+                front_hair = np.zeros((fh, fw), dtype=np.uint8)
+                face_rgba = None
+                for l in st.get("layers", []):
+                    if l["id"] == lid:
+                        break
+                    lid_raw = l.get("id") or ""
+                    lid_low = lid_raw.lower()
+                    jp_low = (l.get("name_jp") or "").lower()
+                    lp = os.path.join(PARTS_OUT_DIR, f"{lid_raw}.png")
+                    if not os.path.isfile(lp):
+                        continue
+                    if "face_base" in lid_low or "顔ベース" in jp_low:
+                        face_rgba = np.array(Image.open(lp).convert("RGBA").resize((fw, fh)))
+                    elif any(k in lid_low or k in jp_low for k in [
+                        "bang", "前髪", "sidelock", "side_hair", "横髪",
+                        "hairpin", "ヘアピン", "hairbow", "前髪飾り", "hair_hl", "髪ハイライト",
+                    ]):
+                        m = np.array(Image.open(lp).convert("RGBA").resize((fw, fh)))[:, :, 3]
+                        front_hair = np.maximum(front_hair, (m > 15).astype(np.uint8))
+
+                if front_hair.sum() > 50:
+                    front_dil = cv2.dilate(front_hair, np.ones((9, 9), np.uint8), iterations=1) > 0
+                    bg_arr[front_dil] = bg_rgb
+                    if face_rgba is not None:
+                        fa = face_rgba[:, :, 3:4].astype(np.float32) / 255.0
+                        pm = front_dil & (face_rgba[:, :, 3] > 10)
+                        bg_arr[pm] = (face_rgba[pm, :3] * fa[pm] + bg_arr[pm] * (1.0 - fa[pm])).astype(np.uint8)
+                    full_bg = Image.fromarray(bg_arr, "RGB")
+
+                if crop_settings:
+                    ref_box = compute_crop_box(crop_settings, *full_bg.size)
+                    ref_img = crop_reference(full_bg, ref_box, bg_hex)
+                    box = compute_crop_box(crop_settings, tw, th)
+                    aspect, frame = "1:1", None
+                else:
+                    ref_img, aspect, frame = pad_to_model_aspect(full_bg, hex_to_rgb(bg_hex))
+                    box = None
+
+                ref_img.save(os.path.join(RAW_OUT_DIR, f"{lid}_ref_nobangs.png"))
+
+                api_size = "1K"
+                img_cfg = {"aspectRatio": aspect, "imageSize": api_size}
+                inpaint = layer.get("inpaint_instruction", "Complete a smooth continuous shaded back-of-head hair silhouette behind the face and neck.")
+                nobangs_prompt = (
+                    f"Generate a Live2D BACK-OF-HEAD hair base layer that sits BEHIND the character's face, ears, and neck.\n"
+                    f"NOTICE: All front bangs and cheek side locks have ALREADY been removed from the reference image.\n\n"
+                    f"STRICT RULES:\n"
+                    f"1. EXACT POSITION LOCK: Keep the exact same head position, scale, and framing as the reference image. Do NOT recenter or resize.\n"
+                    f"2. MATCH HAIR COLOR & STYLE: Match the exact hair color, shading, and anime lineart style of the hair/twintails in the reference image.\n"
+                    f"3. REAR HAIR ONLY (NO FRONT BANGS): Draw ONLY the smooth rounded rear-of-head hair dome (wrapping cleanly around the back of the head contour) and soft lower nape hair behind the neck. "
+                    f"Do NOT draw any front bangs, forehead hair strands, hairpins, ribbons, twintails, or cheek-framing side locks.\n"
+                    f"4. CLEAN CHROMA KEY: Completely remove the face, eyes, mouth, neck, body, clothes, twintails, and ribbons, replacing every other area with flat solid pure {bg_hex}.\n"
+                    f"5. INTERIOR SHADING: {inpaint} Paint the area behind the face/forehead as a clean, smooth, softly shaded rear-hair interior with zero bang tips."
+                )
+
+                payload = {
+                    "contents": [{
+                        "parts": [
+                            {"text": nobangs_prompt},
+                            {"inline_data": {"mime_type": "image/png", "data": pil_to_b64_png(ref_img)}},
+                        ]
+                    }],
+                    "generationConfig": {
+                        "temperature": 0.25,
+                        "responseModalities": ["IMAGE"],
+                        "imageConfig": img_cfg,
+                    },
+                }
+
+                t0 = time.time()
+                print(f"[BACK_HAIR] {lid} ({layer['name_jp']}) model={image_model} size={api_size} (no-bangs ref) ...", flush=True)
+                candidate = request_gemini(api_key, image_model, payload, timeout=120, attempts=1)
+                print(f"[BACK_HAIR] {lid} finished in {time.time() - t0:.1f}s", flush=True)
+                imgs = []
+                for p in (candidate.get("content") or {}).get("parts") or []:
+                    inline = p.get("inlineData") or p.get("inline_data")
+                    if inline and inline.get("data"):
+                        try:
+                            im = Image.open(BytesIO(base64.b64decode(inline["data"])))
+                            im.load()
+                            imgs.append(im)
+                        except (OSError, ValueError):
+                            pass
+
+                if not imgs:
+                    raise GeminiError("後ろ髪生成APIから画像が返されませんでした")
+
+                chosen = imgs[0]
+                chosen.save(os.path.join(RAW_OUT_DIR, f"{lid}.png"))
+                preserve_alpha = (
+                    chosen.mode == "RGBA"
+                    and int(np.array(chosen)[:, :, 3].min()) < 245
+                )
+                out_rgba = process_generated_to_canvas(
+                    chosen, tw, th, box, "normal", bg_hex,
+                    preserve_alpha=preserve_alpha, frame=frame,
+                )
+                out_rgba.save(os.path.join(PARTS_OUT_DIR, f"{lid}.png"))
+                PREVIEW_CACHE.clear()
+                self.send_json({
+                    "ok": True,
+                    "id": lid,
+                    "api_size": api_size,
+                    "had_front_mask": bool(front_hair.sum() > 50),
+                })
                 return
 
             if path == "/api/upload_part_image":
