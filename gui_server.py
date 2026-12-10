@@ -860,6 +860,11 @@ def request_gemini(api_key, model, payload, timeout, attempts=1):
 def call_gemini_image(api_key: str, model: str, prompt: str, img: Image.Image, aspect: str,
                       resolution: str = "orig", temperature: float = 0.25) -> Image.Image:
     img_cfg = {"aspectRatio": aspect}
+    # Select a supported API size before sending the request. PSD size is set separately.
+    if model == "gemini-2.5-flash-image":
+        resolution = "orig"
+    elif resolution == "8K" and model in ("gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3-pro-image"):
+        resolution = "4K"
     if resolution in ("1K", "2K", "4K", "8K"):
         img_cfg["imageSize"] = resolution
 
