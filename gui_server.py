@@ -2224,6 +2224,55 @@ class Handler(BaseHTTPRequestHandler):
                     chosen, tw, th, box, "normal", bg_hex,
                     preserve_alpha=preserve_alpha, frame=frame,
                 )
+
+                # Auto-align & scale back-hair if the model zoomed/centered it larger than the head bounds
+                head_m = np.zeros((th, tw), dtype=bool)
+                face_m = np.zeros((th, tw), dtype=bool)
+                for l in st.get("layers", []):
+                    if l["id"] == lid:
+                        break
+                    lid_raw = l.get("id") or ""
+                    lid_low = lid_raw.lower()
+                    jp_low = (l.get("name_jp") or "").lower()
+                    lp = os.path.join(PARTS_OUT_DIR, f"{lid_raw}.png")
+                    if not os.path.isfile(lp):
+                        continue
+                    if "face_base" in lid_low or "顔ベース" in jp_low:
+                        m = np.array(Image.open(lp).convert("RGBA").resize((tw, th)))[:, :, 3] > 20
+                        face_m |= m
+                        head_m |= m
+                    elif any(k in lid_low or k in jp_low for k in ["bang", "前髪"]):
+                        m = np.array(Image.open(lp).convert("RGBA").resize((tw, th)))[:, :, 3] > 20
+                        head_m |= m
+
+                if head_m.sum() > 100:
+                    hys, hxs = np.where(head_m)
+                    head_x0, head_x1 = int(hxs.min()), int(hxs.max()) + 1
+                    head_y0 = int(hys.min())
+                    head_w = head_x1 - head_x0
+                    if face_m.sum() > 100:
+                        _, fxs = np.where(face_m)
+                        anchor_cx = (int(fxs.min()) + int(fxs.max())) / 2.0
+                    else:
+                        anchor_cx = (head_x0 + head_x1) / 2.0
+
+                    o_arr = np.array(out_rgba)
+                    bys, bxs = np.where(o_arr[:, :, 3] > 10)
+                    if len(bxs) > 0:
+                        gx0, gy0, gx1, gy1 = int(bxs.min()), int(bys.min()), int(bxs.max()) + 1, int(bys.max()) + 1
+                        gw, gh = gx1 - gx0, gy1 - gy0
+                        if gw > head_w * 1.15 or gw < head_w * 0.75 or abs((gx0 + gx1) / 2.0 - anchor_cx) > head_w * 0.15:
+                            target_w = int(round(head_w * 0.98))
+                            sc = target_w / max(1, gw)
+                            nw = max(1, int(round(gw * sc)))
+                            nh = max(1, int(round(gh * sc)))
+                            fitted = out_rgba.crop((gx0, gy0, gx1, gy1)).resize((nw, nh), Image.Resampling.LANCZOS)
+                            canvas = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+                            px = int(round(anchor_cx - nw / 2.0))
+                            py = max(0, head_y0 + int(round(nh * 0.03)))
+                            canvas.paste(fitted, (px, py), fitted)
+                            out_rgba = canvas
+
                 out_rgba.save(os.path.join(PARTS_OUT_DIR, f"{lid}.png"))
                 PREVIEW_CACHE.clear()
                 self.send_json({
