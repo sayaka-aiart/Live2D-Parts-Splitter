@@ -245,6 +245,82 @@ def get_ref8_dir():
     return d
 
 
+REFERENCE_SETTINGS_TAG = "Live2D reference settings"
+REFERENCE_WORKSPACE = uuid4().hex
+
+
+def change_reference_workspace(st=None):
+    global REFERENCE_WORKSPACE
+    REFERENCE_WORKSPACE = uuid4().hex
+    if st is not None:
+        st["reference_source_id"] = REFERENCE_WORKSPACE
+
+
+def reference_settings(st, family, key):
+    settings = [st.get("reference_source_id", ""), st["width"], st["height"], st["chroma_key_hex"]]
+    crops = st["recommended_crops"]
+    if family == "ref_8dir":
+        settings.extend((crops.get("head_crop"), st.get("ref8_crop_scale", 0.72)))
+        if key != "center":
+            _, _, sx, sy, _ = REF8_DIR_MAP[key]
+            settings.extend((sx * st.get("ref8_angle_x", 45), sy * st.get("ref8_angle_y", 30)))
+    else:
+        settings.extend((crops.get("face_zoom"), st.get("ref_expr_crop_scale", 1.0)))
+    return json.dumps(settings, separators=(",", ":"))
+
+
+def active_reference_path(st, family, key):
+    path = Path(PROJ_DIR) / family / f"{key}.png"
+    if not st.get("source_exists") or not path.is_file():
+        return None
+    try:
+        with Image.open(path, formats=["PNG"]) as image:
+            saved_settings = image.info.get(REFERENCE_SETTINGS_TAG)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    if saved_settings is None:
+        saved_settings = st.get("legacy_reference_settings", {}).get(f"{family}/{key}")
+    return path if saved_settings == reference_settings(st, family, key) else None
+
+
+def write_reference_image(image, path, settings):
+    metadata = PngInfo()
+    metadata.add_text(REFERENCE_SETTINGS_TAG, settings)
+    path = Path(path)
+    with tempfile.TemporaryDirectory(prefix=".reference-", dir=path.parent) as scratch:
+        pending = Path(scratch) / path.name
+        image.save(pending, format="PNG", pnginfo=metadata)
+        pending.replace(path)
+
+
+def default_reference_settings(st):
+    # Older projects have images without saved generation settings. Capture the project's
+    # existing settings before the first edit so those images are still usable at that setup.
+    return {
+        f"{family}/{key}": reference_settings(st, family, key)
+        for family, keys in REFERENCE_KEYS.items()
+        for key in keys
+        if key != "center" and (Path(PROJ_DIR) / family / f"{key}.png").is_file()
+    }
+
+
+class ReferenceContextChanged(RuntimeError):
+    pass
+
+
+def check_reference_workspace(revision):
+    if revision != REFERENCE_WORKSPACE:
+        raise ReferenceContextChanged("作業中のプロジェクトまたは元画像が切り替わりました")
+
+
+def save_generated_reference(image, path, family, key, settings, revision):
+    with PROJECT_LOCK:
+        check_reference_workspace(revision)
+        if reference_settings(load_state(), family, key) != settings:
+            raise ReferenceContextChanged("参照設定が変わりました。現在の設定で生成し直してください")
+        write_reference_image(image, path, settings)
+
+
 def compute_ref8_box(st, w: int, h: int, src: Image.Image = None):
     """首下〜肩の頭部アップ1:1領域 (x0, y0, size) をターゲットキャンバス (w, h) 上で算出する"""
     crop_scale = max(0.45, min(1.0, float(st.get("ref8_crop_scale", 0.72))))
@@ -289,7 +365,7 @@ def build_head_decollete_ref(st):
     center_rgba = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     center_rgba.paste(src, (-x0, -y0))
     ref8_dir = get_ref8_dir()
-    center_rgba.save(os.path.join(ref8_dir, "center.png"))
+    write_reference_image(center_rgba, Path(ref8_dir) / "center.png", reference_settings(st, "ref_8dir", "center"))
 
     bg = Image.new("RGBA", (size, size), (*bg_rgb, 255))
     ref_rgb = Image.alpha_composite(bg, center_rgba).convert("RGB")
@@ -310,7 +386,7 @@ def iter_ref8_psd_layers(st, tw: int, th: int, ref8_snapshot_dir: Path, ref8_box
         with Image.open(fp) as im:
             resized = im.convert("RGBA").resize((rsize, rsize), Image.Resampling.LANCZOS)
         canvas = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
-        canvas.paste(resized, (rx0, ry0), resized)
+        canvas.paste(resized, (rx0, ry0))
         ax_s = sx * ax
         ay_s = sy * ay
         layer_name = f"参照_頭部_{jp_label}_X{ax_s:+d}_Y{ay_s:+d}"
@@ -326,7 +402,7 @@ def iter_ref8_psd_layers(st, tw: int, th: int, ref8_snapshot_dir: Path, ref8_box
 def build_ref8_sheet(st, angle_x=45, angle_y=30, cell_size=512):
     """3x3 の Live2D 頭部8方向参照シートPNGを合成して保存する"""
     ref8_dir = get_ref8_dir()
-    if os.path.isfile(os.path.join(PROJ_DIR, "source.png")) and not os.path.isfile(os.path.join(ref8_dir, "center.png")):
+    if not active_reference_path(st, "ref_8dir", "center"):
         build_head_decollete_ref(st)
 
     grid_order = [
@@ -353,8 +429,8 @@ def build_ref8_sheet(st, angle_x=45, angle_y=30, cell_size=512):
         oy = pad + r * (cell_size + label_h + pad)
         border_col = (124, 108, 255, 255) if key == "center" else (55, 63, 84, 255)
         draw.rectangle([ox - 1, oy - 1, ox + cell_size, oy + cell_size + label_h], fill=(34, 39, 54, 255), outline=border_col, width=2)
-        fpath = os.path.join(ref8_dir, f"{key}.png")
-        if os.path.isfile(fpath):
+        fpath = active_reference_path(st, "ref_8dir", key)
+        if fpath:
             with Image.open(fpath) as im:
                 cell_im = im.convert("RGBA").resize((cell_size, cell_size), Image.Resampling.LANCZOS)
             sheet.alpha_composite(cell_im, (ox, oy))
@@ -369,7 +445,7 @@ def build_ref8_sheet(st, angle_x=45, angle_y=30, cell_size=512):
 def build_ref8_orbit_gif(st, angle_x=45, angle_y=30, size=512, show_guides=True):
     """原画(正面)→右→時計回り1周の8方向回転チェック用アニメーションGIFを生成する"""
     ref8_dir = get_ref8_dir()
-    if os.path.isfile(os.path.join(PROJ_DIR, "source.png")) and not os.path.isfile(os.path.join(ref8_dir, "center.png")):
+    if not active_reference_path(st, "ref_8dir", "center"):
         build_head_decollete_ref(st)
 
     seq = [
@@ -386,8 +462,8 @@ def build_ref8_orbit_gif(st, angle_x=45, angle_y=30, size=512, show_guides=True)
     ]
     frames = []
     for key, label in seq:
-        fp = os.path.join(ref8_dir, f"{key}.png")
-        if not os.path.isfile(fp):
+        fp = active_reference_path(st, "ref_8dir", key)
+        if not fp:
             continue
         with Image.open(fp) as im:
             fg = im.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
@@ -425,6 +501,7 @@ REF_EXPRESSIONS = [
     ("jitome",       "ジト目",       "FULL EXPRESSION — Deadpan half-lidded 'jitome': lower both upper eyelids into flat, straight horizontal lines covering the upper ~40% of the irises with an unimpressed/cool gaze, flatten both eyebrows horizontally, and close the mouth into a small flat neutral line."),
 ]
 REF_EXPR_MAP = {e[0]: e for e in REF_EXPRESSIONS}
+REFERENCE_KEYS = {"ref_8dir": {"center", *REF8_DIR_MAP}, "ref_expr": {"center", *REF_EXPR_MAP}}
 
 TEMPLATE_FACE_EXPR = """Edit this anime character face close-up portrait for a Live2D Cubism facial expression modeling reference sheet.
 
@@ -488,7 +565,7 @@ def build_face_expr_ref(st):
     center_rgba = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     center_rgba.paste(src, (-x0, -y0))
     ref_dir = get_ref_expr_dir()
-    center_rgba.save(os.path.join(ref_dir, "center.png"))
+    write_reference_image(center_rgba, Path(ref_dir) / "center.png", reference_settings(st, "ref_expr", "center"))
 
     bg = Image.new("RGBA", (size, size), (*bg_rgb, 255))
     ref_rgb = Image.alpha_composite(bg, center_rgba).convert("RGB")
@@ -507,7 +584,7 @@ def iter_ref_expr_psd_layers(st, tw: int, th: int, ref_expr_snapshot_dir: Path, 
         with Image.open(fp) as im:
             resized = im.convert("RGBA").resize((rsize, rsize), Image.Resampling.LANCZOS)
         canvas = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
-        canvas.paste(resized, (rx0, ry0), resized)
+        canvas.paste(resized, (rx0, ry0))
         yield {
             "name": f"参照_表情_{jp_label}",
             "rgba": np.array(canvas),
@@ -520,7 +597,7 @@ def iter_ref_expr_psd_layers(st, tw: int, th: int, ref_expr_snapshot_dir: Path, 
 def build_ref_expr_sheet(st, cell_size=440):
     """4x3 の参考表情一覧シートPNGを合成して保存する"""
     ref_dir = get_ref_expr_dir()
-    if os.path.isfile(os.path.join(PROJ_DIR, "source.png")) and not os.path.isfile(os.path.join(ref_dir, "center.png")):
+    if not active_reference_path(st, "ref_expr", "center"):
         build_face_expr_ref(st)
 
     cells = [("center", "REF (NEUTRAL)")] + [(k, k.upper()) for k, _, _ in REF_EXPRESSIONS]
@@ -539,8 +616,8 @@ def build_ref_expr_sheet(st, cell_size=440):
         oy = pad + r * (cell_size + label_h + pad)
         border_col = (124, 108, 255, 255) if key == "center" else (55, 63, 84, 255)
         draw.rectangle([ox - 1, oy - 1, ox + cell_size, oy + cell_size + label_h], fill=(34, 39, 54, 255), outline=border_col, width=2)
-        fpath = os.path.join(ref_dir, f"{key}.png")
-        if os.path.isfile(fpath):
+        fpath = active_reference_path(st, "ref_expr", key)
+        if fpath:
             with Image.open(fpath) as im:
                 cell_im = im.convert("RGBA").resize((cell_size, cell_size), Image.Resampling.LANCZOS)
             sheet.alpha_composite(cell_im, (ox, oy))
@@ -772,6 +849,7 @@ def default_state():
             "lower_crop": [0.14, 0.50, 0.72],
         },
         "layers": [],
+        "legacy_reference_settings": {},
     }
 
 
@@ -804,7 +882,10 @@ def get_target_canvas_size(st, override_res=None):
 def load_state():
     if os.path.exists(STATE_PATH):
         with open(STATE_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
+            st = json.load(f)
+        if "legacy_reference_settings" not in st:
+            st["legacy_reference_settings"] = default_reference_settings(st)
+        return st
     return default_state()
 
 
@@ -839,6 +920,7 @@ def safe_project_dir(pid: str) -> str:
 
 
 def clear_working_project():
+    change_reference_workspace()
     reset_preview_cache()
     for name in os.listdir(PROJ_DIR):
         p = os.path.join(PROJ_DIR, name)
@@ -1144,7 +1226,7 @@ MAX_ZIP_SIZE = 512 * 1024**2
 MAX_ZIP_EXPANDED_SIZE = 1024**3
 MAX_PROJECT_PIXELS = 8192**2
 PROJECT_PNGS = {"source.png", "source_orig.png", "source_bg.png", "composite.png"}
-PROJECT_IMAGE_DIRS = {"parts", "raw", "thumbs"}
+PROJECT_IMAGE_DIRS = {"parts", "raw", "thumbs", *REFERENCE_KEYS}
 PROJECT_LOCK = threading.RLock()
 PSD_EXPORT_LOCK = threading.Lock()
 MAX_BATCH_PARALLEL = 70
@@ -1222,6 +1304,8 @@ def project_zip_file(path):
             path.startswith("crop_") and path.endswith(".png")
             and path[5:-4] in default_state()["recommended_crops"]
         )
+    if len(parts) == 2 and parts[0] in REFERENCE_KEYS:
+        return parts[1].endswith(".png") and parts[1][:-4] in REFERENCE_KEYS[parts[0]]
     return (
         len(parts) == 2 and parts[0] in PROJECT_IMAGE_DIRS
         and parts[1].endswith(".png") and valid_image_id(parts[1][:-4])
@@ -1251,6 +1335,21 @@ def validate_zip_project(staged):
         raise InvalidProject("パーツ別クロップの設定が無効です")
     if "updated_at" in st and not valid_number(st["updated_at"], 0, 253402300799):
         raise InvalidProject("更新日時が無効です")
+    for key, default, low, high in (("ref8_angle_x", 45, 5, 55), ("ref8_angle_y", 30, 5, 40)):
+        value = st.get(key, default)
+        if type(value) is not int or not low <= value <= high or value % 5:
+            raise InvalidProject("参照画像の角度設定が無効です")
+    if (not valid_number(st.get("ref8_crop_scale", 0.72), 0.45, 1.0)
+            or not valid_number(st.get("ref_expr_crop_scale", 1.0), 0.6, 1.5)):
+        raise InvalidProject("参照画像の範囲設定が無効です")
+    source_id = st.get("reference_source_id", "")
+    if not isinstance(source_id, str) or (source_id and not re.fullmatch(r"[0-9a-f]{32}", source_id)):
+        raise InvalidProject("参照画像の元画像設定が無効です")
+    legacy = st["legacy_reference_settings"]
+    legacy_keys = {f"{family}/{key}" for family, keys in REFERENCE_KEYS.items() for key in keys if key != "center"}
+    if not isinstance(legacy, dict) or any(key not in legacy_keys or not isinstance(value, str) or len(value) > 512
+                                          for key, value in legacy.items()):
+        raise InvalidProject("参照画像の設定が無効です")
 
     source_size = None
     for path in staged.rglob("*.png"):
@@ -1324,6 +1423,7 @@ def import_project_zip(archive):
             backup.rename(workspace)
             raise
         installed = True
+        change_reference_workspace()
         reset_preview_cache()
         return st
     finally:
@@ -2146,46 +2246,33 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/ref_8dir/state":
             st = load_state()
-            ref8_dir = get_ref8_dir()
-            if st.get("source_exists") and os.path.isfile(os.path.join(PROJ_DIR, "source.png")):
-                center_p = os.path.join(ref8_dir, "center.png")
-                src_p = os.path.join(PROJ_DIR, "source.png")
-                crop_p = os.path.join(PROJ_DIR, "crop_head_crop.png")
-                latest_src = max(
-                    os.path.getmtime(src_p),
-                    os.path.getmtime(crop_p) if os.path.isfile(crop_p) else 0,
-                )
-                if (not os.path.isfile(center_p)) or (os.path.getmtime(center_p) < latest_src):
-                    try:
-                        build_head_decollete_ref(st)
-                    except Exception:
-                        pass
-            dirs_state = {}
-            for key, jp, sx, sy, _ in REF8_DIRECTIONS:
-                dirs_state[key] = os.path.isfile(os.path.join(ref8_dir, f"{key}.png"))
+            if (st.get("source_exists") and os.path.isfile(os.path.join(PROJ_DIR, "source.png"))
+                    and not active_reference_path(st, "ref_8dir", "center")):
+                build_head_decollete_ref(st)
             self.send_json({
                 "ok": True,
                 "source_exists": bool(st.get("source_exists")),
-                "center_exists": os.path.isfile(os.path.join(ref8_dir, "center.png")),
+                "center_exists": bool(active_reference_path(st, "ref_8dir", "center")),
+                "workspace_revision": REFERENCE_WORKSPACE,
                 "angle_x": int(st.get("ref8_angle_x", 45)),
                 "angle_y": int(st.get("ref8_angle_y", 30)),
                 "crop_scale": int(round(float(st.get("ref8_crop_scale", 0.72)) * 100)),
-                "dirs": dirs_state,
+                "dirs": {key: bool(active_reference_path(st, "ref_8dir", key)) for key in REF8_DIR_MAP},
             })
             return
 
         if path == "/api/ref_8dir/image":
             qs = parse_qs(parsed.query)
             dkey = qs.get("dir", [""])[0]
-            allowed = set(REF8_DIR_MAP.keys()) | {"center", "sheet"}
+            allowed = REFERENCE_KEYS["ref_8dir"] | {"sheet"}
             if dkey not in allowed:
                 self.send_response(400)
                 self.end_headers()
                 return
-            ref8_dir = get_ref8_dir()
-            fname = "sheet_3x3.png" if dkey == "sheet" else f"{dkey}.png"
-            fpath = os.path.join(ref8_dir, fname)
-            if not os.path.isfile(fpath):
+            st = load_state()
+            fpath = (build_ref8_sheet(st, st.get("ref8_angle_x", 45), st.get("ref8_angle_y", 30))
+                     if dkey == "sheet" and st.get("source_exists") else active_reference_path(st, "ref_8dir", dkey))
+            if not fpath:
                 self.send_response(404)
                 self.end_headers()
                 return
@@ -2231,14 +2318,13 @@ class Handler(BaseHTTPRequestHandler):
             ax = int(st.get("ref8_angle_x", 45))
             ay = int(st.get("ref8_angle_y", 30))
             sheet_path = build_ref8_sheet(st, ax, ay)
-            ref8_dir = get_ref8_dir()
             buf = BytesIO()
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
                 if os.path.isfile(sheet_path):
                     zf.write(sheet_path, "sheet_3x3.png")
                 for key in ["center", *[d[0] for d in REF8_DIRECTIONS]]:
-                    fp = os.path.join(ref8_dir, f"{key}.png")
-                    if os.path.isfile(fp):
+                    fp = active_reference_path(st, "ref_8dir", key)
+                    if fp:
                         zf.write(fp, f"{key}.png")
             base_name = sanitize_project_id(st["project_name"]) if st.get("project_name") else "live2d"
             self.send_bytes(buf.getvalue(), "application/zip", filename=f"{base_name}_head_8dir_X{ax}_Y{ay}.zip")
@@ -2246,42 +2332,31 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/ref_expr/state":
             st = load_state()
-            ref_dir = get_ref_expr_dir()
-            if st.get("source_exists") and os.path.isfile(os.path.join(PROJ_DIR, "source.png")):
-                center_p = os.path.join(ref_dir, "center.png")
-                src_p = os.path.join(PROJ_DIR, "source.png")
-                crop_p = os.path.join(PROJ_DIR, "crop_face_zoom.png")
-                latest_src = max(
-                    os.path.getmtime(src_p),
-                    os.path.getmtime(crop_p) if os.path.isfile(crop_p) else 0,
-                )
-                if (not os.path.isfile(center_p)) or (os.path.getmtime(center_p) < latest_src):
-                    try:
-                        build_face_expr_ref(st)
-                    except Exception:
-                        pass
-            exprs_state = {k: os.path.isfile(os.path.join(ref_dir, f"{k}.png")) for k, _, _ in REF_EXPRESSIONS}
+            if (st.get("source_exists") and os.path.isfile(os.path.join(PROJ_DIR, "source.png"))
+                    and not active_reference_path(st, "ref_expr", "center")):
+                build_face_expr_ref(st)
             self.send_json({
                 "ok": True,
                 "source_exists": bool(st.get("source_exists")),
-                "center_exists": os.path.isfile(os.path.join(ref_dir, "center.png")),
+                "center_exists": bool(active_reference_path(st, "ref_expr", "center")),
+                "workspace_revision": REFERENCE_WORKSPACE,
                 "crop_scale": int(round(float(st.get("ref_expr_crop_scale", 1.0)) * 100)),
-                "exprs": exprs_state,
+                "exprs": {key: bool(active_reference_path(st, "ref_expr", key)) for key in REF_EXPR_MAP},
             })
             return
 
         if path == "/api/ref_expr/image":
             qs = parse_qs(parsed.query)
             ekey = qs.get("expr", [""])[0]
-            allowed = set(REF_EXPR_MAP.keys()) | {"center", "sheet"}
+            allowed = REFERENCE_KEYS["ref_expr"] | {"sheet"}
             if ekey not in allowed:
                 self.send_response(400)
                 self.end_headers()
                 return
-            ref_dir = get_ref_expr_dir()
-            fname = "sheet_expr.png" if ekey == "sheet" else f"{ekey}.png"
-            fpath = os.path.join(ref_dir, fname)
-            if not os.path.isfile(fpath):
+            st = load_state()
+            fpath = (build_ref_expr_sheet(st) if ekey == "sheet" and st.get("source_exists")
+                     else active_reference_path(st, "ref_expr", ekey))
+            if not fpath:
                 self.send_response(404)
                 self.end_headers()
                 return
@@ -2306,14 +2381,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "元画像がありません"}, 400)
                 return
             sheet_path = build_ref_expr_sheet(st)
-            ref_dir = get_ref_expr_dir()
             buf = BytesIO()
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
                 if os.path.isfile(sheet_path):
                     zf.write(sheet_path, "sheet_expr.png")
                 for key in ["center", *[e[0] for e in REF_EXPRESSIONS]]:
-                    fp = os.path.join(ref_dir, f"{key}.png")
-                    if os.path.isfile(fp):
+                    fp = active_reference_path(st, "ref_expr", key)
+                    if fp:
                         zf.write(fp, f"{key}.png")
             base_name = sanitize_project_id(st["project_name"]) if st.get("project_name") else "live2d"
             self.send_bytes(buf.getvalue(), "application/zip", filename=f"{base_name}_expressions.zip")
@@ -2345,15 +2419,14 @@ class Handler(BaseHTTPRequestHandler):
             safe_name = sanitize_project_id(proj_name)
             buf = BytesIO()
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
-                if not os.path.isfile(STATE_PATH):
-                    zf.writestr("project.json", json.dumps(st, ensure_ascii=False))
+                zf.writestr("project.json", json.dumps(st, ensure_ascii=False))
                 for root, dirs, files in os.walk(PROJ_DIR):
                     rel_root = os.path.relpath(root, PROJ_DIR)
                     # Skip thumbs cache directory
                     dirs[:] = [d for d in dirs if d != "thumbs"]
                     for fn in files:
                         arcname = fn if rel_root == "." else os.path.join(rel_root, fn).replace("\\", "/")
-                        if project_zip_file(arcname):
+                        if arcname != "project.json" and project_zip_file(arcname):
                             zf.write(os.path.join(root, fn), arcname)
             self.send_bytes(buf.getvalue(), "application/zip", filename=f"{safe_name}.l2dproj.zip")
             return
@@ -2481,12 +2554,16 @@ class Handler(BaseHTTPRequestHandler):
                 if CURRENT_BATCH and CURRENT_BATCH.running:
                     self.send_json({"ok": False, "error": "一括生成が終了してから操作してください"}, 409)
                     return
+                revision = body.get("workspace_revision", REFERENCE_WORKSPACE)
+                check_reference_workspace(revision)
                 st = load_state()
                 if not st.get("source_exists") or not os.path.isfile(os.path.join(PROJ_DIR, "source.png")):
                     raise InvalidProject("先にイラストをアップロードしてください")
                 if "crop_scale" in body:
-                    st["ref_expr_crop_scale"] = max(0.6, min(1.5, float(body["crop_scale"]) / 100.0))
-                    save_state(st)
+                    requested_scale = max(0.6, min(1.5, float(body["crop_scale"]) / 100.0))
+                    if requested_scale != st.get("ref_expr_crop_scale", 1.0):
+                        raise ReferenceContextChanged("表情参照の範囲設定が変わりました")
+                settings = reference_settings(st, "ref_expr", ekey)
                 api_size = body.get("api_size") or "1K"
                 if api_size not in ("1K", "2K"):
                     api_size = "1K"
@@ -2528,10 +2605,10 @@ class Handler(BaseHTTPRequestHandler):
 
             gen_arr = np.array(gen_rgb)
             rgba_arr = chroma_key_to_rgba(gen_arr, bg_hex)
-            with PROJECT_LOCK:
-                os.makedirs(os.path.dirname(out_path), exist_ok=True)
-                Image.fromarray(rgba_arr, "RGBA").save(out_path)
+            save_generated_reference(Image.fromarray(rgba_arr, "RGBA"), out_path, "ref_expr", ekey, settings, revision)
             self.send_json({"ok": True, "expr": ekey})
+        except ReferenceContextChanged as e:
+            self.send_json({"ok": False, "error": str(e)}, 409)
         except SafetyBlockError as e:
             self.send_json({"ok": False, "error": str(e)}, 422)
         except GeminiError as e:
@@ -2559,17 +2636,17 @@ class Handler(BaseHTTPRequestHandler):
                 if CURRENT_BATCH and CURRENT_BATCH.running:
                     self.send_json({"ok": False, "error": "一括生成が終了してから操作してください"}, 409)
                     return
+                revision = body.get("workspace_revision", REFERENCE_WORKSPACE)
+                check_reference_workspace(revision)
                 st = load_state()
                 if not st.get("source_exists") or not os.path.isfile(os.path.join(PROJ_DIR, "source.png")):
                     raise InvalidProject("先にイラストをアップロードしてください")
 
-                ax = max(5, min(55, int(round(int(body.get("angle_x", st.get("ref8_angle_x", 45))) / 5.0)) * 5))
-                ay = max(5, min(40, int(round(int(body.get("angle_y", st.get("ref8_angle_y", 30))) / 5.0)) * 5))
-                if "crop_scale" in body:
-                    st["ref8_crop_scale"] = max(0.45, min(1.0, float(body["crop_scale"]) / 100.0))
-                st["ref8_angle_x"] = ax
-                st["ref8_angle_y"] = ay
-                save_state(st)
+                ax, ay = st.get("ref8_angle_x", 45), st.get("ref8_angle_y", 30)
+                if (body.get("angle_x", ax) != ax or body.get("angle_y", ay) != ay
+                        or ("crop_scale" in body and float(body["crop_scale"]) / 100 != st.get("ref8_crop_scale", 0.72))):
+                    raise ReferenceContextChanged("頭部参照の角度または範囲設定が変わりました")
+                settings = reference_settings(st, "ref_8dir", dkey)
 
                 api_size = body.get("api_size") or "1K"
                 if api_size not in ("1K", "2K"):
@@ -2587,9 +2664,9 @@ class Handler(BaseHTTPRequestHandler):
                 used_xy_refs = False
                 parts_payload = None
                 if diag_parents:
-                    px_path = os.path.join(ref8_dir, f"{diag_parents[0]}.png")
-                    py_path = os.path.join(ref8_dir, f"{diag_parents[1]}.png")
-                    if os.path.isfile(px_path) and os.path.isfile(py_path):
+                    px_path = active_reference_path(st, "ref_8dir", diag_parents[0])
+                    py_path = active_reference_path(st, "ref_8dir", diag_parents[1])
+                    if px_path and py_path:
                         def load_on_bg(fp):
                             with Image.open(fp) as im:
                                 rgba = im.convert("RGBA")
@@ -2664,10 +2741,10 @@ class Handler(BaseHTTPRequestHandler):
 
             gen_arr = np.array(gen_rgb)
             rgba_arr = chroma_key_to_rgba(gen_arr, bg_hex)
-            with PROJECT_LOCK:
-                os.makedirs(os.path.dirname(out_path), exist_ok=True)
-                Image.fromarray(rgba_arr, "RGBA").save(out_path)
+            save_generated_reference(Image.fromarray(rgba_arr, "RGBA"), out_path, "ref_8dir", dkey, settings, revision)
             self.send_json({"ok": True, "dir": dkey, "angle_x": ax, "angle_y": ay, "xy_synth": used_xy_refs})
+        except ReferenceContextChanged as e:
+            self.send_json({"ok": False, "error": str(e)}, 409)
         except SafetyBlockError as e:
             self.send_json({"ok": False, "error": str(e)}, 422)
         except GeminiError as e:
@@ -2713,23 +2790,19 @@ class Handler(BaseHTTPRequestHandler):
                         if part.is_file():
                             shutil.copyfile(part, snapshot / part.name)
                     ref8_snap = snapshot / "ref_8dir"
-                    ref8_src = Path(PROJ_DIR) / "ref_8dir"
                     ref8_box = compute_ref8_box(st, tw, th)
-                    if ref8_src.is_dir():
-                        for key, *_ in REF8_DIRECTIONS:
-                            rp = ref8_src / f"{key}.png"
-                            if rp.is_file():
-                                ref8_snap.mkdir(exist_ok=True)
-                                shutil.copyfile(rp, ref8_snap / rp.name)
+                    for key, *_ in REF8_DIRECTIONS:
+                        rp = active_reference_path(st, "ref_8dir", key)
+                        if rp:
+                            ref8_snap.mkdir(exist_ok=True)
+                            shutil.copyfile(rp, ref8_snap / rp.name)
                     ref_expr_snap = snapshot / "ref_expr"
-                    ref_expr_src = Path(PROJ_DIR) / "ref_expr"
                     ref_expr_box = compute_ref_expr_box(st, tw, th)
-                    if ref_expr_src.is_dir():
-                        for key, *_ in REF_EXPRESSIONS:
-                            ep = ref_expr_src / f"{key}.png"
-                            if ep.is_file():
-                                ref_expr_snap.mkdir(exist_ok=True)
-                                shutil.copyfile(ep, ref_expr_snap / ep.name)
+                    for key, *_ in REF_EXPRESSIONS:
+                        ep = active_reference_path(st, "ref_expr", key)
+                        if ep:
+                            ref_expr_snap.mkdir(exist_ok=True)
+                            shutil.copyfile(ep, ref_expr_snap / ep.name)
 
                 output = snapshot / filename
                 def export_layers_iter():
@@ -2930,6 +3003,7 @@ class Handler(BaseHTTPRequestHandler):
                 st["source_exists"] = True
                 st["is_apose"] = False
                 st["width"], st["height"] = img.size
+                change_reference_workspace(st)
                 clear_part_crops(st)
                 if "chroma_key_hex" in body:
                     st["chroma_key_hex"] = body["chroma_key_hex"]
@@ -2989,6 +3063,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 st["width"], st["height"] = tw, th
                 st["is_apose"] = True
+                change_reference_workspace(st)
                 clear_part_crops(st)
                 save_state(st)
                 build_bg_and_crops(st)
@@ -3005,6 +3080,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = load_state()
                 st["width"], st["height"] = orig_img.size
                 st["is_apose"] = False
+                change_reference_workspace(st)
                 clear_part_crops(st)
                 save_state(st)
                 build_bg_and_crops(st)
@@ -3076,6 +3152,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = default_state()
                 st["source_exists"] = True
                 st["width"], st["height"] = src.size
+                change_reference_workspace(st)
 
                 # Preserve our verified front-to-back order if present
                 ordered_names = [
