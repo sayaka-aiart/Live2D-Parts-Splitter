@@ -893,6 +893,27 @@
     </div>
   </div>
 
+  <!-- Orbit GIF Preview Modal -->
+  <div id="ref8GifModal" class="modal-backdrop" onclick="if(event.target===this) closeRef8GifModal()">
+    <div class="modal-card" style="width:560px;">
+      <div class="modal-header">
+        <span>8方向 回転アニメーションGIF プレビュー</span>
+        <button class="sm" onclick="closeRef8GifModal()">✕</button>
+      </div>
+      <div class="modal-body" style="align-items:center;">
+        <img id="ref8GifImg" style="width:100%;max-width:480px;aspect-ratio:1/1;border-radius:8px;border:1px solid var(--border);background:#1c202a;object-fit:contain;" />
+        <label style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--muted);">
+          <input id="chkRef8GifGuides" type="checkbox" checked onchange="reloadRef8GifPreview()" />
+          位置確認ガイド線を表示（顔中心・目ライン・肩ライン）
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="success" onclick="downloadRef8Gif()">GIFを保存 (.gif)</button>
+        <button onclick="closeRef8GifModal()">閉じる</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Save Project Modal -->
   <div id="saveModal" class="modal-backdrop" onclick="if(event.target===this) closeSaveModal()">
     <div class="modal-card" style="width:420px;">
@@ -2427,6 +2448,7 @@ function renderRef8Tab(area) {
         <div class="spacer"></div>
         <button id="btnRef8Batch" class="primary sm" onclick="batchGenerateRef8()" ${ref8BatchRunning ? "disabled" : ""}>未生成の8方向を一括生成</button>
         <button id="btnRef8Stop" class="danger sm" onclick="stopRef8Batch()" ${ref8BatchRunning ? "" : "disabled"}>停止</button>
+        <button class="sm" onclick="openRef8GifModal()">回転GIFプレビュー</button>
         <button class="success sm" onclick="exportRef8Sheet()">3×3シート保存 (.png)</button>
         <button class="sm" onclick="exportRef8Zip()">ZIP一括保存</button>
         <button class="danger sm" onclick="clearRef8('all')">全クリア</button>
@@ -2605,6 +2627,28 @@ function exportRef8Zip() {
   const a = document.createElement("a");
   a.href = `/api/ref_8dir/export_zip?v=${Date.now()}`;
   a.click();
+}
+
+function openRef8GifModal() {
+  document.getElementById("ref8GifModal").style.display = "flex";
+  reloadRef8GifPreview();
+}
+
+function closeRef8GifModal() {
+  document.getElementById("ref8GifModal").style.display = "none";
+}
+
+function reloadRef8GifPreview() {
+  const guides = document.getElementById("chkRef8GifGuides")?.checked ? "1" : "0";
+  document.getElementById("ref8GifImg").src = `/api/ref_8dir/orbit_gif?guides=${guides}&v=${Date.now()}`;
+}
+
+function downloadRef8Gif() {
+  const guides = document.getElementById("chkRef8GifGuides")?.checked ? "1" : "0";
+  const a = document.createElement("a");
+  a.href = `/api/ref_8dir/orbit_gif?guides=${guides}&download=1&v=${Date.now()}`;
+  a.click();
+  setStatus("8方向回転GIFをダウンロードしました！");
 }
 
 // =========================================================================

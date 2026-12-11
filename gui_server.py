@@ -182,10 +182,14 @@ def build_ref8_anatomy_cues(sx: int, sy: int, ax: int, ay: int) -> str:
         side_near = "VIEWER'S RIGHT" if sx < 0 else "VIEWER'S LEFT"
         cues.append(
             f"- YAW ({strength} {ax}° three-quarter profile turn toward {side_to}): "
-            f"Visibly and boldly rotate the entire head {ax}° toward the {side_to} so the nose shifts far toward the {side_far} face edge, "
-            f"the {side_far} eye and cheek become clearly narrower and strongly foreshortened near the outer contour, "
-            f"the {side_near} cheek becomes broad and prominent, the {side_near} ear/earring becomes fully exposed, "
-            f"the {side_far} ear disappears behind the head, and the bangs/hat/twintails rotate strongly in 3D perspective."
+            f"Visibly and boldly rotate the ENTIRE HEAD — INCLUDING ALL HAIR AND ANY HEAD ACCESSORIES PRESENT — {ax}° toward the {side_to}:\n"
+            f"  * Face: the nose shifts far toward the {side_far} face edge, the {side_far} eye and cheek narrow strongly near the outer contour, "
+            f"the {side_near} cheek becomes broad, the {side_near} ear becomes clearly exposed, and the {side_far} ear disappears behind the head.\n"
+            f"  * Hair & Headwear 3D Parallax (CRITICAL — DO NOT LEAVE OUTER HAIR FROZEN!): "
+            f"shift the hair parting, front bangs, crown volume, and any existing hair accessories/headwear decisively toward the {side_to} with the head; "
+            f"rotate all {side_near} hair mass (side hair, back hair, or any side hair bundles/roots if present) CLEARLY FORWARD AND INWARD TOWARD THE CENTER OF THE FRAME "
+            f"(shifting toward the {side_to} direction so the outer {side_near} hair silhouette pulls noticeably inward away from the frame edge and shows its side-profile volume closer to the camera — do NOT leave it pinned to the outer edge); "
+            f"rotate all {side_far} hair mass BACKWARD so it recedes partially behind the cranium and appears narrower in 3D perspective."
         )
     if sy > 0:
         strength = "DRAMATIC, PRONOUNCED" if ay >= 30 else ("STRONG" if ay >= 20 else "CLEAR")
@@ -193,14 +197,15 @@ def build_ref8_anatomy_cues(sx: int, sy: int, ax: int, ay: int) -> str:
             f"- PITCH UP ({strength} {ay}° upward tilt): "
             f"Boldly tilt the chin UPWARD so the character looks clearly up; prominently reveal the underside of the chin and jawline above the neck, "
             f"shift the eyes, eyebrows, nose, and mouth substantially HIGHER on the face, compress the visible forehead/crown height, "
-            f"and tilt the top of the head/hat clearly backward in 3D perspective."
+            f"and tilt the top of the head, hair parting, and any headwear/upper hair roots clearly BACKWARD in 3D perspective."
         )
     elif sy < 0:
         strength = "DRAMATIC, PRONOUNCED" if ay >= 30 else ("STRONG" if ay >= 20 else "CLEAR")
         cues.append(
             f"- PITCH DOWN ({strength} {ay}° downward tilt): "
-            f"Boldly tuck the chin DOWNWARD toward the collar/neck; prominently show MUCH MORE of the top crown of the head, hair parting, "
-            f"and hat from above, shift the eyes, nose, and mouth substantially LOWER toward the chin, and shorten the visible neck."
+            f"Boldly tuck the chin DOWNWARD toward the collarbone/neckline; prominently show MUCH MORE of the top crown of the head, hair parting, "
+            f"and any top headwear tilted FORWARD/DOWNWARD into view, shift the eyes, nose, and mouth substantially LOWER toward the chin, "
+            f"and raise the rear/side hair roots higher with the downward-tilted cranium."
         )
     return "\n".join(cues)
 
@@ -211,25 +216,25 @@ TARGET HEAD ROTATION (Angle X = {ax_signed:+d}°, Angle Y = {ay_signed:+d}°):
 {anatomy_cues}
 
 IMPORTANT RULES:
-1. SUBSTANTIAL 3D HEAD ROTATION: You MUST visibly redraw the head, face contour, eyes, nose, mouth, ears, bangs, hat, and twintails at the requested {ax_signed:+d}° / {ay_signed:+d}° 3D angle. A barely-changed front face is WRONG.
+1. SUBSTANTIAL 3D HEAD ROTATION: You MUST visibly redraw the entire head, face contour, eyes, nose, mouth, ears, all hair, and any existing head accessories at the requested {ax_signed:+d}° / {ay_signed:+d}° 3D angle. A barely-changed front face or frozen outer hair is WRONG.
 2. AXIS DISCIPLINE: {axis_lock_rule}
-3. FIXED CAMERA & SHOULDERS: Keep the camera fixed at the same framing and keep the shoulders, collarbones, and neck ribbon facing forward — rotate ONLY the head and upper neck around the neck pivot.
-4. CHARACTER CONSISTENCY: Keep the same anime art style, eye color, expression, hair color/streaks, hairpins, ribbons, hat, and collar details.
+3. FIXED CAMERA & SHOULDERS: Keep the camera fixed at the same framing and keep the shoulders, collarbones, and neckline/collar facing forward — rotate ONLY the head and upper neck around the neck pivot.
+4. CHARACTER CONSISTENCY: Preserve the exact same anime art style, eye color, expression, hairstyle, and existing outfit/accessory design (do NOT add or remove any items).
 5. CLEAN BACKGROUND: Flat solid pure {bg_hex} background with no text or grid lines.
 """
 
 TEMPLATE_HEAD_8DIR_DIAGONAL = """Synthesize a CLEAR, UNMISTAKABLE diagonal 3D head pose (Angle X = {ax_signed:+d}°, Angle Y = {ay_signed:+d}°) combining the 3 attached reference images:
 - Image 1: Neutral front view (X 0°, Y 0°).
-- Image 2: Pure horizontal turn (X {ax_signed:+d}°, Y 0°) — match its horizontal 3/4 yaw, nose/eye horizontal shift, and cheek/ear foreshortening.
+- Image 2: Pure horizontal turn (X {ax_signed:+d}°, Y 0°) — match its horizontal 3/4 yaw, nose/eye horizontal shift, cheek/ear foreshortening, and hair 3D parallax.
 - Image 3: Pure vertical tilt (X 0°, Y {ay_signed:+d}°) — match its vertical pitch, chin/crown perspective, and vertical eye/mouth placement.
 
 REQUIRED 3D ANATOMY:
 {anatomy_cues}
 
 RULES:
-1. CLEAR DIAGONAL SYNTHESIS: Combine Image 2's X-axis yaw with Image 3's Y-axis pitch decisively (no sideways head roll). Do NOT output a neutral front face!
-2. FIXED CAMERA & SHOULDERS: Keep the camera framing, shoulders, collarbones, and collar ribbon facing forward like Image 1 — rotate ONLY the head and upper neck.
-3. CHARACTER CONSISTENCY: Keep the same anime art style, expression, hair, hat, and accessories.
+1. CLEAR DIAGONAL SYNTHESIS: Combine Image 2's X-axis yaw with Image 3's Y-axis pitch decisively (no sideways head roll). Do NOT output a neutral front face or frozen outer hair!
+2. FIXED CAMERA & SHOULDERS: Keep the camera framing, shoulders, collarbones, and neckline/collar facing forward like Image 1 — rotate ONLY the head and upper neck.
+3. CHARACTER CONSISTENCY: Preserve the exact same anime art style, expression, hairstyle, and existing outfit/accessories (do NOT add or remove any items).
 4. CLEAN BACKGROUND: Flat solid pure {bg_hex} background with no text or grid lines.
 """
 
@@ -361,6 +366,50 @@ def build_ref8_sheet(st, angle_x=45, angle_y=30, cell_size=512):
     return sheet_path
 
 
+def build_ref8_orbit_gif(st, angle_x=45, angle_y=30, size=512, show_guides=True):
+    """原画(正面)→右→時計回り1周の8方向回転チェック用アニメーションGIFを生成する"""
+    ref8_dir = get_ref8_dir()
+    if os.path.isfile(os.path.join(PROJ_DIR, "source.png")) and not os.path.isfile(os.path.join(ref8_dir, "center.png")):
+        build_head_decollete_ref(st)
+
+    seq = [
+        ("center", "CENTER (ORIG)  X0 / Y0"),
+        ("r",      f"RIGHT          X+{angle_x} / Y0"),
+        ("dr",     f"DOWN-RIGHT     X+{angle_x} / Y-{angle_y}"),
+        ("d",      f"DOWN           X0 / Y-{angle_y}"),
+        ("dl",     f"DOWN-LEFT      X-{angle_x} / Y-{angle_y}"),
+        ("l",      f"LEFT           X-{angle_x} / Y0"),
+        ("ul",     f"UP-LEFT        X-{angle_x} / Y+{angle_y}"),
+        ("u",      f"UP             X0 / Y+{angle_y}"),
+        ("ur",     f"UP-RIGHT       X+{angle_x} / Y+{angle_y}"),
+        ("r",      f"RIGHT          X+{angle_x} / Y0"),
+    ]
+    frames = []
+    for key, label in seq:
+        fp = os.path.join(ref8_dir, f"{key}.png")
+        if not os.path.isfile(fp):
+            continue
+        with Image.open(fp) as im:
+            fg = im.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+        bg = Image.new("RGBA", (size, size), (28, 32, 42, 255))
+        comp = Image.alpha_composite(bg, fg)
+        overlay = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(overlay)
+        if show_guides:
+            dr.line([(size // 2, 0), (size // 2, size)], fill=(80, 220, 255, 80), width=1)
+            dr.line([(0, int(size * 0.52)), (size, int(size * 0.52))], fill=(80, 220, 255, 80), width=1)
+            dr.line([(0, int(size * 0.80)), (size, int(size * 0.80))], fill=(255, 180, 80, 80), width=1)
+        dr.rectangle([10, 10, 240, 34], fill=(15, 18, 26, 205), outline=(124, 108, 255, 220), width=1)
+        dr.text((18, 17), label, fill=(240, 244, 255, 255))
+        frames.append(Image.alpha_composite(comp, overlay).convert("RGB"))
+
+    if not frames:
+        raise InvalidProject("GIFを作成する参照画像がありません")
+    gif_path = os.path.join(ref8_dir, "head_8dir_orbit.gif")
+    frames[0].save(gif_path, save_all=True, append_images=frames[1:], duration=420, loop=0)
+    return gif_path
+
+
 REF_EXPRESSIONS = [
     ("vowel_a",      "母音「あ」",   "MOUTH ONLY — Open 'A' vowel: open the mouth wide in a clean rounded anime 'A' shape showing upper teeth and pink tongue inside. Keep the eyes, eyebrows, gaze, and head angle completely UNCHANGED from the reference."),
     ("vowel_i",      "母音「い」",   "MOUTH ONLY — Wide 'I' vowel: pull the mouth corners slightly wide horizontally in an anime 'I' shape showing clenched upper/lower teeth cleanly. Keep the eyes, eyebrows, gaze, and head angle completely UNCHANGED."),
@@ -383,7 +432,7 @@ TARGET EXPRESSION ({jp_label}):
 {expr_desc}
 
 STRICT RULES FOR LIVE2D MODELING REFERENCE:
-1. EXACT HEAD & HAIR LOCK: Keep the EXACT same camera framing, scale, head angle (front view), face contour, ears, neck, bangs, side hair, hairpins, ribbons, hat, and lighting as the reference image. Do NOT move, rotate, zoom, or resize the head or hair.
+1. EXACT HEAD & HAIR LOCK: Keep the EXACT same camera framing, scale, head angle (front view), face contour, ears, neck, hairstyle, any existing head accessories, and lighting as the reference image. Do NOT move, rotate, zoom, or resize the head or hair.
 2. CLEAN EXPRESSION CHANGE: Modify ONLY the facial features required for the target expression (mouth / eyes / eyebrows / blush as specified above) cleanly and naturally in the EXACT same anime art style, lineart weight, and color palette.
 3. CLEAN SOLID BACKGROUND: Keep the exact same flat solid pure {bg_hex} background with no text or grid lines.
 """
@@ -2155,6 +2204,23 @@ class Handler(BaseHTTPRequestHandler):
             base_name = sanitize_project_id(st["project_name"]) if st.get("project_name") else "live2d"
             with open(sheet_path, "rb") as f:
                 self.send_bytes(f.read(), "image/png", filename=f"{base_name}_head_8dir_X{ax}_Y{ay}.png")
+            return
+
+        if path == "/api/ref_8dir/orbit_gif":
+            st = load_state()
+            if not st.get("source_exists"):
+                self.send_json({"ok": False, "error": "元画像がありません"}, 400)
+                return
+            qs = parse_qs(parsed.query)
+            show_guides = qs.get("guides", ["1"])[0] != "0"
+            download = qs.get("download", ["0"])[0] == "1"
+            ax = int(st.get("ref8_angle_x", 45))
+            ay = int(st.get("ref8_angle_y", 30))
+            gif_path = build_ref8_orbit_gif(st, ax, ay, size=512, show_guides=show_guides)
+            base_name = sanitize_project_id(st["project_name"]) if st.get("project_name") else "live2d"
+            fname = f"{base_name}_head_8dir_orbit_X{ax}_Y{ay}.gif" if download else None
+            with open(gif_path, "rb") as f:
+                self.send_bytes(f.read(), "image/gif", filename=fname)
             return
 
         if path == "/api/ref_8dir/export_zip":
