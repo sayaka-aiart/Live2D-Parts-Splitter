@@ -424,6 +424,88 @@
     padding: 3px 5px;
     font-size: 11px;
   }
+
+  .ref8-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 960px;
+    margin: auto 0;
+  }
+  .ref8-toolbar {
+    width: 100%;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 11px;
+  }
+  .ref8-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    width: 100%;
+  }
+  .ref8-cell {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: center;
+  }
+  .ref8-cell.center-cell {
+    border-color: var(--accent);
+    background: rgba(124, 108, 255, 0.08);
+  }
+  .ref8-cell-head {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    gap: 4px;
+  }
+  .ref8-img-box {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background-image: linear-gradient(45deg, #252a38 25%, transparent 25%),
+      linear-gradient(-45deg, #252a38 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #252a38 75%),
+      linear-gradient(-45deg, transparent 75%, #252a38 75%);
+    background-size: 14px 14px;
+    background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+    background-color: #181c26;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    position: relative;
+  }
+  .ref8-img-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .ref8-empty {
+    color: var(--muted);
+    font-size: 11px;
+    text-align: center;
+    padding: 10px;
+    cursor: pointer;
+  }
+  .ref8-empty:hover { color: var(--text); }
   .loading-overlay {
     position: fixed;
     inset: 0;
@@ -667,6 +749,8 @@
         <div class="tab" data-tab="single" onclick="setTab('single')">選択レイヤー単体</div>
         <div class="tab" data-tab="crops" onclick="setTab('crops')">1:1 拡大クロップ確認</div>
         <div class="tab" data-tab="part-crop" onclick="setTab('part-crop')">パーツ別クロップ</div>
+        <div class="tab" data-tab="ref8dir" onclick="setTab('ref8dir')">8方向参照 (頭部)</div>
+        <div class="tab" data-tab="refexpr" onclick="setTab('refexpr')">表情参照 (顔アップ)</div>
         <div class="spacer"></div>
         <label id="singleZoomWrap" style="display:none;font-size:11px;align-items:center;gap:6px;cursor:pointer;">
           <input id="chkPartAutoZoom" type="checkbox" checked onchange="renderCanvas()" />
@@ -1393,7 +1477,13 @@ function setTab(tab) {
   currentTab = tab;
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === tab));
   document.getElementById("singleZoomWrap").style.display = (tab === "single") ? "flex" : "none";
-  renderCanvas();
+  if (tab === "ref8dir") {
+    fetchRef8State();
+  } else if (tab === "refexpr") {
+    fetchRefExprState();
+  } else {
+    renderCanvas();
+  }
 }
 
 function applyViewZoom() {
@@ -1568,6 +1658,10 @@ function renderCanvas() {
     }
   } else if (currentTab === "part-crop") {
     renderPartCropEditor(area);
+  } else if (currentTab === "ref8dir") {
+    renderRef8Tab(area);
+  } else if (currentTab === "refexpr") {
+    renderRefExprTab(area);
   } else if (currentTab === "crops") {
     const crops = state.recommended_crops || {};
     const labels = {
@@ -2268,6 +2362,469 @@ document.addEventListener("keydown", e => {
     quickSaveProject();
   }
 });
+
+// =========================================================================
+// 8-Direction Head Reference Generator (Fixed Camera, X±30° / Y±20°)
+// =========================================================================
+let ref8State = {
+  angle_x: 45,
+  angle_y: 30,
+  center_exists: false,
+  dirs: { ul: false, u: false, ur: false, l: false, r: false, dl: false, d: false, dr: false },
+};
+let ref8Vers = {};
+let ref8BatchRunning = false;
+let ref8ApiSize = "1K";
+
+async function fetchRef8State() {
+  try {
+    ref8State = await api("/api/ref_8dir/state");
+  } catch (e) {
+    setStatus("8方向参照の取得エラー: " + e.message);
+  }
+  if (currentTab === "ref8dir") renderCanvas();
+}
+
+function renderRef8Tab(area) {
+  const ax = ref8State.angle_x ?? 45;
+  const ay = ref8State.angle_y ?? 30;
+  const cropScale = ref8State.crop_scale ?? 72;
+  const dirs = ref8State.dirs || {};
+  const doneCount = Object.values(dirs).filter(Boolean).length;
+  const grid = [
+    { key: "ul",     title: "左上", sub: `X-${ax}° / Y+${ay}°` },
+    { key: "u",      title: "上",   sub: `X0° / Y+${ay}°` },
+    { key: "ur",     title: "右上", sub: `X+${ax}° / Y+${ay}°` },
+    { key: "l",      title: "左",   sub: `X-${ax}° / Y0°` },
+    { key: "center", title: "正面 (基準)", sub: "X0° / Y0°", isCenter: true },
+    { key: "r",      title: "右",   sub: `X+${ax}° / Y0°` },
+    { key: "dl",     title: "左下", sub: `X-${ax}° / Y-${ay}°` },
+    { key: "d",      title: "下",   sub: `X0° / Y-${ay}°` },
+    { key: "dr",     title: "右下", sub: `X+${ax}° / Y-${ay}°` },
+  ];
+
+  area.innerHTML = `
+    <div class="ref8-wrap">
+      <div class="ref8-toolbar">
+        <strong style="font-size:12px;">頭部8方向モデリング参照（デコルテ上・カメラ固定）</strong>
+        <label style="display:flex;align-items:center;gap:4px;color:var(--muted);" title="左右の首振り角度 (5〜55° / 5°刻み)">
+          X角度(±°):
+          <input id="ref8AngleX" type="number" min="5" max="55" step="5" value="${ax}" style="width:54px;padding:3px 5px;" onchange="saveRef8Angles()" />
+        </label>
+        <label style="display:flex;align-items:center;gap:4px;color:var(--muted);" title="上下の傾き角度 (5〜40° / 5°刻み)">
+          Y角度(±°):
+          <input id="ref8AngleY" type="number" min="5" max="40" step="5" value="${ay}" style="width:54px;padding:3px 5px;" onchange="saveRef8Angles()" />
+        </label>
+        <label style="display:flex;align-items:center;gap:4px;color:var(--muted);" title="head_cropに対する切り出しサイズ（小さいほど顔アップ、デフォルト72%で首下〜肩あたり）">
+          範囲(%):
+          <input id="ref8CropScale" type="number" min="50" max="100" step="5" value="${cropScale}" style="width:54px;padding:3px 5px;" onchange="saveRef8Angles()" />
+        </label>
+        <select id="ref8Size" style="padding:3px 6px;" onchange="ref8ApiSize=this.value">
+          <option value="1K" ${ref8ApiSize === "1K" ? "selected" : ""}>生成サイズ: 1K (推奨・高速)</option>
+          <option value="2K" ${ref8ApiSize === "2K" ? "selected" : ""}>生成サイズ: 2K (高精細)</option>
+        </select>
+        <span style="color:var(--muted);">(${doneCount}/8 完了)</span>
+        <div class="spacer"></div>
+        <button id="btnRef8Batch" class="primary sm" onclick="batchGenerateRef8()" ${ref8BatchRunning ? "disabled" : ""}>未生成の8方向を一括生成</button>
+        <button id="btnRef8Stop" class="danger sm" onclick="stopRef8Batch()" ${ref8BatchRunning ? "" : "disabled"}>停止</button>
+        <button class="success sm" onclick="exportRef8Sheet()">3×3シート保存 (.png)</button>
+        <button class="sm" onclick="exportRef8Zip()">ZIP一括保存</button>
+        <button class="danger sm" onclick="clearRef8('all')">全クリア</button>
+      </div>
+      <div style="font-size:11px;color:var(--muted);width:100%;padding:0 4px;">
+        ※デコルテ上の範囲は <code>head_crop</code> を使用。一括生成は <b>①純X（左/右：目・鼻・口の高さ固定）＆純Y（上/下：左右位置固定）</b> → <b>②XY複合4方向（左上/右上/左下/右下：正面＋純X＋純Yの3枚参照で合成）</b> の2段階で生成します。
+      </div>
+      <div class="ref8-grid">
+        ${grid.map(cell => {
+          const exists = cell.isCenter ? ref8State.center_exists : !!dirs[cell.key];
+          const v = ref8Vers[cell.key] || imgVer;
+          const actions = cell.isCenter
+            ? `<span class="badge normal" style="background:var(--accent);color:#fff;">REF</span>`
+            : `<div style="display:flex;gap:3px;">
+                 <button class="sm ${exists ? "" : "primary"}" onclick="generateRef8One('${cell.key}')" ${ref8BatchRunning ? "disabled" : ""} title="この方向を生成/再生成">${exists ? "↻" : "生成"}</button>
+                 ${exists ? `<button class="sm danger" onclick="clearRef8('${cell.key}')" ${ref8BatchRunning ? "disabled" : ""} title="クリア">×</button>` : ""}
+               </div>`;
+          const bodyHtml = exists
+            ? `<img src="/api/ref_8dir/image?dir=${cell.key}&v=${v}" alt="${cell.title}" />`
+            : (cell.isCenter
+                ? `<div class="ref8-empty">元画像なし</div>`
+                : `<div class="ref8-empty" onclick="generateRef8One('${cell.key}')">未生成<br/>クリックして生成</div>`);
+          return `
+            <div class="ref8-cell ${cell.isCenter ? "center-cell" : ""}">
+              <div class="ref8-cell-head">
+                <div><strong>${cell.title}</strong> <span style="color:var(--muted);">${cell.sub}</span></div>
+                ${actions}
+              </div>
+              <div class="ref8-img-box">${bodyHtml}</div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
+async function saveRef8Angles() {
+  let ax = parseInt(document.getElementById("ref8AngleX")?.value, 10);
+  let ay = parseInt(document.getElementById("ref8AngleY")?.value, 10);
+  let cs = parseInt(document.getElementById("ref8CropScale")?.value, 10);
+  if (Number.isNaN(ax)) ax = 45;
+  if (Number.isNaN(ay)) ay = 30;
+  if (Number.isNaN(cs)) cs = 72;
+  ax = Math.max(5, Math.min(55, Math.round(ax / 5) * 5));
+  ay = Math.max(5, Math.min(40, Math.round(ay / 5) * 5));
+  cs = Math.max(50, Math.min(100, cs));
+  ref8State.angle_x = ax;
+  ref8State.angle_y = ay;
+  ref8State.crop_scale = cs;
+  try {
+    await api("/api/ref_8dir/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ angle_x: ax, angle_y: ay, crop_scale: cs }),
+    });
+    ref8Vers.center = Date.now();
+    renderCanvas();
+    setStatus(`8方向参照を設定しました: X ±${ax}° / Y ±${ay}° / 範囲 ${cs}%`);
+  } catch (e) {
+    setStatus("角度設定の保存エラー: " + e.message);
+  }
+}
+
+async function generateRef8One(dirKey, silent = false) {
+  const apiKey = document.getElementById("apiKey").value.trim();
+  const imageModel = document.getElementById("imageModel").value.trim();
+  const ax = parseInt(document.getElementById("ref8AngleX")?.value, 10) || ref8State.angle_x || 30;
+  const ay = parseInt(document.getElementById("ref8AngleY")?.value, 10) || ref8State.angle_y || 20;
+  const apiSize = document.getElementById("ref8Size")?.value || ref8ApiSize || "1K";
+  ref8State.angle_x = ax;
+  ref8State.angle_y = ay;
+  ref8ApiSize = apiSize;
+
+  if (!silent) showLoading(`頭部8方向参照を生成中: ${dirKey.toUpperCase()} (X±${ax}° / Y±${ay}°)`);
+  try {
+    setStatus(`頭部8方向参照を生成中: ${dirKey.toUpperCase()} ...`);
+    await api("/api/ref_8dir/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dir: dirKey,
+        api_key: apiKey,
+        image_model: imageModel,
+        angle_x: ax,
+        angle_y: ay,
+        api_size: apiSize,
+      }),
+    });
+    ref8Vers[dirKey] = Date.now();
+    await fetchRef8State();
+    setStatus(`頭部8方向参照 (${dirKey.toUpperCase()}) を生成しました！`);
+  } catch (e) {
+    if (!silent) alert("8方向参照の生成エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+    throw e;
+  } finally {
+    if (!silent) hideLoading();
+  }
+}
+
+async function batchGenerateRef8() {
+  // Stage 1: pure X (l, r) & pure Y (u, d) in 4-way parallel -> Stage 2: 4 diagonal XY-combined views in 4-way parallel
+  const stage1 = ["l", "r", "u", "d"].filter(k => !ref8State.dirs?.[k]);
+  const stage2 = ["ul", "ur", "dl", "dr"].filter(k => !ref8State.dirs?.[k]);
+  const total = stage1.length + stage2.length;
+  if (total === 0) {
+    alert("8方向すべて生成済みです。やり直したい方向は各セルの「↻」ボタンで再生成できます。");
+    return;
+  }
+  ref8BatchRunning = true;
+  renderCanvas();
+  let done = 0;
+  let errors = [];
+  try {
+    if (stage1.length > 0 && ref8BatchRunning) {
+      setStatus(`Stage 1/2: 純X・純Yの ${stage1.length} 方向を並列生成中 (${stage1.map(k => k.toUpperCase()).join(", ")}) ...`);
+      const results1 = await Promise.allSettled(stage1.map(k => generateRef8One(k, true)));
+      for (const r of results1) {
+        if (r.status === "fulfilled") done++;
+        else errors.push(r.reason?.message || String(r.reason));
+      }
+      await fetchRef8State();
+    }
+    if (stage2.length > 0 && ref8BatchRunning) {
+      setStatus(`Stage 2/2: XY複合の ${stage2.length} 方向を並列生成中 (${stage2.map(k => k.toUpperCase()).join(", ")}) ...`);
+      const results2 = await Promise.allSettled(stage2.map(k => generateRef8One(k, true)));
+      for (const r of results2) {
+        if (r.status === "fulfilled") done++;
+        else errors.push(r.reason?.message || String(r.reason));
+      }
+      await fetchRef8State();
+    }
+    if (errors.length > 0) {
+      alert(`8方向一括生成が一部エラーで終了しました (${done}/${total} 完了):\n` + errors[0]);
+    }
+    setStatus(`頭部8方向の一括生成が終了しました (${done}/${total} 完了)`);
+  } finally {
+    ref8BatchRunning = false;
+    await fetchRef8State();
+  }
+}
+
+function stopRef8Batch() {
+  ref8BatchRunning = false;
+  setStatus("停止リクエストを受け付けました（現在の1枚完了後に停止します）");
+}
+
+async function clearRef8(dirKey) {
+  if (dirKey === "all") {
+    const ok = confirm("生成済みの8方向参照画像をすべてクリアしますか？");
+    if (!ok) return;
+  }
+  try {
+    await api("/api/ref_8dir/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dir: dirKey }),
+    });
+    await fetchRef8State();
+    setStatus(dirKey === "all" ? "8方向参照をすべてクリアしました。" : `方向 (${dirKey.toUpperCase()}) をクリアしました。`);
+  } catch (e) {
+    alert("クリアエラー:\n" + e.message);
+  }
+}
+
+function exportRef8Sheet() {
+  setStatus("3×3 頭部8方向参照シートPNGを書き出し中...");
+  const a = document.createElement("a");
+  a.href = `/api/ref_8dir/export_sheet?v=${Date.now()}`;
+  a.click();
+}
+
+function exportRef8Zip() {
+  setStatus("8方向参照ZIPを書き出し中...");
+  const a = document.createElement("a");
+  a.href = `/api/ref_8dir/export_zip?v=${Date.now()}`;
+  a.click();
+}
+
+// =========================================================================
+// 12-Expression Face Close-Up Reference Generator (4-Way Parallel)
+// =========================================================================
+const REF_EXPR_LIST = [
+  { key: "vowel_a",      title: "母音「あ」", sub: "A" },
+  { key: "vowel_i",      title: "母音「い」", sub: "I" },
+  { key: "vowel_u",      title: "母音「う」", sub: "U" },
+  { key: "vowel_e",      title: "母音「え」", sub: "E" },
+  { key: "vowel_o",      title: "母音「お」", sub: "O" },
+  { key: "mouth_closed", title: "口閉じ",     sub: "CLOSED" },
+  { key: "eyes_closed",  title: "両目閉じ",   sub: "BLINK" },
+  { key: "happy",        title: "喜び",       sub: "HAPPY" },
+  { key: "sad",          title: "悲しみ",     sub: "SAD" },
+  { key: "angry",        title: "怒り",       sub: "ANGRY" },
+  { key: "surprised",    title: "驚き",       sub: "SURPRISED" },
+  { key: "jitome",       title: "ジト目",     sub: "JITOME" },
+];
+let refExprState = { crop_scale: 100, center_exists: false, exprs: {} };
+let refExprVers = {};
+let refExprBatchRunning = false;
+let refExprApiSize = "1K";
+
+async function fetchRefExprState() {
+  try {
+    refExprState = await api("/api/ref_expr/state");
+  } catch (e) {
+    setStatus("表情参照の取得エラー: " + e.message);
+  }
+  if (currentTab === "refexpr") renderCanvas();
+}
+
+function renderRefExprTab(area) {
+  const cropScale = refExprState.crop_scale ?? 100;
+  const exprs = refExprState.exprs || {};
+  const doneCount = REF_EXPR_LIST.filter(e => !!exprs[e.key]).length;
+  const cells = [
+    { key: "center", title: "正面 (基準)", sub: "REF", isCenter: true },
+    ...REF_EXPR_LIST,
+  ];
+
+  area.innerHTML = `
+    <div class="ref8-wrap" style="max-width:1060px;">
+      <div class="ref8-toolbar">
+        <strong style="font-size:12px;">参考表情（12種・顔アップ）</strong>
+        <label style="display:flex;align-items:center;gap:4px;color:var(--muted);" title="face_zoomに対する切り出しサイズ (60〜150%)">
+          範囲(%):
+          <input id="refExprCropScale" type="number" min="60" max="150" step="5" value="${cropScale}" style="width:54px;padding:3px 5px;" onchange="saveRefExprSettings()" />
+        </label>
+        <select id="refExprSize" style="padding:3px 6px;" onchange="refExprApiSize=this.value">
+          <option value="1K" ${refExprApiSize === "1K" ? "selected" : ""}>生成サイズ: 1K (推奨・高速)</option>
+          <option value="2K" ${refExprApiSize === "2K" ? "selected" : ""}>生成サイズ: 2K (高精細)</option>
+        </select>
+        <span style="color:var(--muted);">(${doneCount}/${REF_EXPR_LIST.length} 完了)</span>
+        <div class="spacer"></div>
+        <button class="primary sm" onclick="batchGenerateRefExpr()" ${refExprBatchRunning ? "disabled" : ""}>未生成を一括生成 (4並列)</button>
+        <button class="danger sm" onclick="stopRefExprBatch()" ${refExprBatchRunning ? "" : "disabled"}>停止</button>
+        <button class="success sm" onclick="exportRefExprSheet()">一覧シート保存 (.png)</button>
+        <button class="sm" onclick="exportRefExprZip()">ZIP一括保存</button>
+        <button class="danger sm" onclick="clearRefExpr('all')">全クリア</button>
+      </div>
+      <div style="font-size:11px;color:var(--muted);width:100%;padding:0 4px;">
+        ※顔アップ範囲は <code>face_zoom</code> 基準。母音5種＋口閉じは目元固定、両目閉じは口元固定で生成します。生成済み画像は PSD 書き出し時に非表示レイヤーとして自動同梱されます。
+      </div>
+      <div class="ref8-grid" style="grid-template-columns:repeat(4, 1fr);">
+        ${cells.map(cell => {
+          const exists = cell.isCenter ? refExprState.center_exists : !!exprs[cell.key];
+          const v = refExprVers[cell.key] || imgVer;
+          const actions = cell.isCenter
+            ? `<span class="badge normal" style="background:var(--accent);color:#fff;">REF</span>`
+            : `<div style="display:flex;gap:3px;">
+                 <button class="sm ${exists ? "" : "primary"}" onclick="generateRefExprOne('${cell.key}')" ${refExprBatchRunning ? "disabled" : ""} title="この表情を生成/再生成">${exists ? "↻" : "生成"}</button>
+                 ${exists ? `<button class="sm danger" onclick="clearRefExpr('${cell.key}')" ${refExprBatchRunning ? "disabled" : ""} title="クリア">×</button>` : ""}
+               </div>`;
+          const bodyHtml = exists
+            ? `<img src="/api/ref_expr/image?expr=${cell.key}&v=${v}" alt="${cell.title}" />`
+            : (cell.isCenter
+                ? `<div class="ref8-empty">元画像なし</div>`
+                : `<div class="ref8-empty" onclick="generateRefExprOne('${cell.key}')">未生成<br/>クリックして生成</div>`);
+          return `
+            <div class="ref8-cell ${cell.isCenter ? "center-cell" : ""}">
+              <div class="ref8-cell-head">
+                <div><strong>${cell.title}</strong> <span style="color:var(--muted);font-size:10px;">${cell.sub}</span></div>
+                ${actions}
+              </div>
+              <div class="ref8-img-box">${bodyHtml}</div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
+async function saveRefExprSettings() {
+  let cs = parseInt(document.getElementById("refExprCropScale")?.value, 10);
+  if (Number.isNaN(cs)) cs = 100;
+  cs = Math.max(60, Math.min(150, cs));
+  refExprState.crop_scale = cs;
+  try {
+    await api("/api/ref_expr/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ crop_scale: cs }),
+    });
+    refExprVers.center = Date.now();
+    renderCanvas();
+    setStatus(`表情参照の顔アップ範囲を ${cs}% に設定しました`);
+  } catch (e) {
+    setStatus("設定の保存エラー: " + e.message);
+  }
+}
+
+async function generateRefExprOne(exprKey, silent = false) {
+  const apiKey = document.getElementById("apiKey").value.trim();
+  const imageModel = document.getElementById("imageModel").value.trim();
+  const cs = parseInt(document.getElementById("refExprCropScale")?.value, 10) || refExprState.crop_scale || 100;
+  const apiSize = document.getElementById("refExprSize")?.value || refExprApiSize || "1K";
+  refExprState.crop_scale = cs;
+  refExprApiSize = apiSize;
+  const meta = REF_EXPR_LIST.find(x => x.key === exprKey);
+  const label = meta ? meta.title : exprKey;
+
+  if (!silent) showLoading(`表情参照を生成中: ${label}`);
+  try {
+    setStatus(`表情参照を生成中: ${label} ...`);
+    await api("/api/ref_expr/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        expr: exprKey,
+        api_key: apiKey,
+        image_model: imageModel,
+        crop_scale: cs,
+        api_size: apiSize,
+      }),
+    });
+    refExprVers[exprKey] = Date.now();
+    await fetchRefExprState();
+    setStatus(`表情参照 (${label}) を生成しました！`);
+  } catch (e) {
+    if (!silent) alert("表情参照の生成エラー:\n" + e.message);
+    setStatus("エラー: " + e.message);
+    throw e;
+  } finally {
+    if (!silent) hideLoading();
+  }
+}
+
+async function batchGenerateRefExpr() {
+  const targets = REF_EXPR_LIST.map(e => e.key).filter(k => !refExprState.exprs?.[k]);
+  if (targets.length === 0) {
+    alert("12種すべての表情が生成済みです。やり直したい表情は各セルの「↻」ボタンで再生成できます。");
+    return;
+  }
+  refExprBatchRunning = true;
+  renderCanvas();
+  let done = 0;
+  let errors = [];
+  const total = targets.length;
+  try {
+    for (let i = 0; i < targets.length; i += 4) {
+      if (!refExprBatchRunning) break;
+      const chunk = targets.slice(i, i + 4);
+      const names = chunk.map(k => REF_EXPR_LIST.find(e => e.key === k)?.title || k).join(" / ");
+      setStatus(`表情参照を4並列生成中 (${done}/${total}): ${names} ...`);
+      const results = await Promise.allSettled(chunk.map(k => generateRefExprOne(k, true)));
+      for (const r of results) {
+        if (r.status === "fulfilled") done++;
+        else errors.push(r.reason?.message || String(r.reason));
+      }
+      await fetchRefExprState();
+    }
+    if (errors.length > 0) {
+      alert(`表情参照の一括生成が一部エラーで終了しました (${done}/${total} 完了):\n` + errors[0]);
+    }
+    setStatus(`表情参照の一括生成が終了しました (${done}/${total} 完了)`);
+  } finally {
+    refExprBatchRunning = false;
+    await fetchRefExprState();
+  }
+}
+
+function stopRefExprBatch() {
+  refExprBatchRunning = false;
+  setStatus("停止リクエストを受け付けました（実行中のバッチ完了後に停止します）");
+}
+
+async function clearRefExpr(exprKey) {
+  if (exprKey === "all") {
+    const ok = confirm("生成済みの表情参照画像をすべてクリアしますか？");
+    if (!ok) return;
+  }
+  try {
+    await api("/api/ref_expr/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expr: exprKey }),
+    });
+    await fetchRefExprState();
+    setStatus(exprKey === "all" ? "表情参照をすべてクリアしました。" : `表情 (${exprKey}) をクリアしました。`);
+  } catch (e) {
+    alert("クリアエラー:\n" + e.message);
+  }
+}
+
+function exportRefExprSheet() {
+  setStatus("表情参照一覧シートPNGを書き出し中...");
+  const a = document.createElement("a");
+  a.href = `/api/ref_expr/export_sheet?v=${Date.now()}`;
+  a.click();
+}
+
+function exportRefExprZip() {
+  setStatus("表情参照ZIPを書き出し中...");
+  const a = document.createElement("a");
+  a.href = `/api/ref_expr/export_zip?v=${Date.now()}`;
+  a.click();
+}
 
 // Drag & Drop hooks
 function setupDrop(elId, cb) {
