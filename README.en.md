@@ -79,6 +79,10 @@ The **Per-Part Crop** checkbox (パーツ別クロップ) is on by default. Turn
 
 Click **Stop** (停止) to stop new requests and let requests already sent finish. To create the layers without generating images, click **Create layers only** (レイヤーだけ作成).
 
+### Preview exported `.psd` / `.l2dproj.zip` in the browser
+
+Exported `.psd` files (PackBits RLE + Japanese `luni` layer names) and `.l2dproj.zip` archives can be dropped straight into [LivLiv Player](https://github.com/livliv-dev/player)'s [browser importer](https://livliv-dev.github.io/player/example/import.html) (`@livliv-dev/player/import`, Apache-2.0 WebGL2) to animate immediately with blinking, lip sync, and webcam face tracking without Cubism.
+
 ## File Structure
 - `gui_server.py` — Local HTTP server, Gemini REST API integration, project management, and crop engine
 - `psd_exporter.py` — Despill chroma-key (Green/Magenta), Multiply shadow / Add highlight conversion, and Photoshop / Live2D compatible PSD writer

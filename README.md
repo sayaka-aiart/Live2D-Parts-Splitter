@@ -80,6 +80,10 @@ Nano Banana 3で一括生成するとき、繰り返し使う参照画像をGemi
 
 途中で **停止** を押すと、新しい送信を止め、送信済みの処理を待ちます。レイヤーの作成だけを行う場合は **レイヤーだけ作成** を選びます。
 
+### 書き出した `.psd` / `.l2dproj.zip` をブラウザでそのまま動かす
+
+書き出した `.psd`（PackBits RLE・日本語レイヤー名対応）や `.l2dproj.zip` は、オープンソースの WebGL2 プレイヤー [LivLiv Player](https://github.com/livliv-dev/player)（Apache-2.0、`@livliv-dev/player/import`）の [ブラウザインポーター](https://livliv-dev.github.io/player/example/import.html) にドロップするだけで、Cubism なしで即座にまばたき・リップシンク・Webカメラによるフェイストラッキング付きで動かせます。
+
 ## ファイル構成
 - `gui_server.py` — ローカル Web サーバー・Gemini REST API 連携・プロジェクト管理・クロップ処理
 - `psd_exporter.py` — デスピル透過（緑/マゼンタ）・乗算影/加算光変換・Photoshop / Live2D 互換 PSD ライター
