@@ -82,7 +82,7 @@ Output strictly valid JSON with this schema:
 CRITICAL RIGGING RULES:
 1. Split any limb/clothing crossing in front AND behind another garment (e.g., hand/forearm in front of cape/coat vs upper arm behind cape/coat). Split arms into upper arm vs forearm/hand with rounded elbow overlaps, and split LEFT and RIGHT legs and shoes onto separate layers.
 2. Always separate face skin base from neck (neck sits behind collar and extends far upward behind chin and downward behind collar/collarbones). Inpaint hidden underarm/armpit and torso side areas so raising arms or twisting the body never reveals gaps.
-3. Split eyes into VIEWER'S LEFT / RIGHT x (eyebrow, eyelid crease, upper eyelash, lower eyelash/under-eye, glossy eye highlights [add], pupil core, iris base, sclera extending slightly past eyelids).
+3. Split eyes into VIEWER'S LEFT / RIGHT x (eyebrow, eyelid crease, upper eyelash, lower eyelash/under-eye, glossy eye highlights [add], pupil core, iris base, sclera). CRITICAL FOR EYE RIGGING: (a) Every iris/iris-base layer MUST be reconstructed as a COMPLETE, UNBROKEN FULL OVAL/ELLIPSE — explicitly instruct to paint the full rounded top arc of the iris that is hidden behind the upper eyelashes so the top is NEVER cut off or flattened; (b) Every sclera layer MUST be expanded generously larger than the visible eye opening (extending well above the upper eyelash line, slightly below the lower lash line, and slightly wider at both corners) so Live2D eye-tracking clipping never exposes empty gaps.
 4. Split mouth into (upper lip line, lower lip line, upper teeth, lower teeth if visible, tongue, inner mouth cavity) for full A/I/U/E/O vowel articulation.
 5. Separate nose (with subtle nose shadow) and cheek blush (multiply) for X-axis parallax.
 6. Split hair finely (center/left/right bangs, top crown & upper-side scalp hair above the bangs/air-intakes connecting toward twintails/side-tails, left/right side locks, temple/sideburn wrap-around hair, standalone ahoge/stray hair if present, Add-blend glossy hair highlight ring, accessories separate from hair, multi-layer back hair).
@@ -690,17 +690,17 @@ UNIVERSAL_PRESET_LAYERS = [
      "Isolate ONLY the central dark pupil core inside the iris of the eye on the VIEWER'S RIGHT side (for pupil dilation and eye physics).",
      "Keep clean oval pupil core without white catchlights or outer iris ring."),
     ("021_iris_l", "虹彩ベース_向かって左", "face_zoom", "normal",
-     "Isolate ONLY the colored iris disc of the eye on the VIEWER'S LEFT side, WITHOUT white catchlights or dark central pupil.",
-     "Complete the full oval iris smoothly behind the upper eyelashes and fill the center smoothly so the separate pupil layer can dilate."),
+     "Isolate and complete the FULL UNBROKEN OVAL colored iris disc of the eye on the VIEWER'S LEFT side, WITHOUT white catchlights, eyelashes, or dark central pupil.",
+     "CRITICAL: Reconstruct the ENTIRE smooth rounded top arc of the oval/ellipse iris that is occluded behind the upper eyelashes so the iris forms a complete, unbroken full oval (NEVER cut off or flat at the top), and fill the center smoothly so the separate pupil layer can dilate and track freely."),
     ("022_iris_r", "虹彩ベース_向かって右", "face_zoom", "normal",
-     "Isolate ONLY the colored iris disc of the eye on the VIEWER'S RIGHT side, WITHOUT white catchlights or dark central pupil.",
-     "Complete the full oval iris smoothly behind the upper eyelashes and fill the center smoothly so the separate pupil layer can dilate."),
+     "Isolate and complete the FULL UNBROKEN OVAL colored iris disc of the eye on the VIEWER'S RIGHT side, WITHOUT white catchlights, eyelashes, or dark central pupil.",
+     "CRITICAL: Reconstruct the ENTIRE smooth rounded top arc of the oval/ellipse iris that is occluded behind the upper eyelashes so the iris forms a complete, unbroken full oval (NEVER cut off or flat at the top), and fill the center smoothly so the separate pupil layer can dilate and track freely."),
     ("023_sclera_l", "白目_向かって左", "face_zoom", "normal",
-     "Isolate ONLY the white sclera (with soft upper lid shadow gradient) of the eye on the VIEWER'S LEFT side.",
-     "Remove iris, pupil, and eyelashes cleanly; extend sclera slightly past the eyelid rim for smooth eye tracking."),
+     "Isolate ONLY the white sclera (with soft upper lid shadow gradient) of the eye on the VIEWER'S LEFT side, expanded into a slightly LARGER smooth eyeball-white shape.",
+     "Remove iris, pupil, and eyelashes completely. Expand the white sclera generously BEYOND the visible eye opening (extend upward behind the upper eyelash, downward slightly past the lower lash, and slightly wider at both corners) so Live2D eye-tracking clipping and blinking never expose gaps."),
     ("024_sclera_r", "白目_向かって右", "face_zoom", "normal",
-     "Isolate ONLY the white sclera (with soft upper lid shadow gradient) of the eye on the VIEWER'S RIGHT side.",
-     "Remove iris, pupil, and eyelashes cleanly; extend sclera slightly past the eyelid rim for smooth eye tracking."),
+     "Isolate ONLY the white sclera (with soft upper lid shadow gradient) of the eye on the VIEWER'S RIGHT side, expanded into a slightly LARGER smooth eyeball-white shape.",
+     "Remove iris, pupil, and eyelashes completely. Expand the white sclera generously BEYOND the visible eye opening (extend upward behind the upper eyelash, downward slightly past the lower lash, and slightly wider at both corners) so Live2D eye-tracking clipping and blinking never expose gaps."),
 
     # --- Nose, High-Articulation Mouth & Blush (8) ---
     ("025_nose", "鼻", "face_zoom", "normal",
