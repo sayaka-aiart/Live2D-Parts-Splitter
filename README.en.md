@@ -113,6 +113,12 @@ Save the JSON as plan.json (or if the local server is running at http://127.0.0.
 2. Attach your character illustration in the web chat, paste the prompt, and generate the JSON.
 3. Copy the output JSON, open **Import Plan JSON** (設計JSON読込), paste it (markdown ` ```json ... ``` ` code fences are stripped automatically), and click **Apply** — crops are validated, bottom-clamped, and rebuilt automatically.
 
+### Preview an exported PSD in the browser
+
+Drop a layered PSD into the [LivLiv Player browser importer](https://livliv-dev.github.io/player/example/import.html) to preview it without Cubism. A 2K PSD of about 30 MiB loaded successfully and responded to the nod and Test Talk controls. The importer reduced this example from 111 to 80 layers. Check **Import Report** for the resulting layer count.
+
+Large exports can reach the importer's limits. The tested 8K PSD (about 482 MiB) exceeded the file-size limit, and the tested project ZIP (about 940 MiB) exceeded the expanded-size limit. Start with a 2K PSD for browser previews.
+
 ## File Structure
 - `gui_server.py` — Local HTTP server, Gemini REST API integration, project management, and crop engine
 - `psd_exporter.py` — Despill chroma-key (Green/Magenta), Multiply shadow / Add highlight conversion, and Photoshop / Live2D compatible PSD writer

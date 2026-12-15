@@ -114,6 +114,12 @@ gui_project/source.png の立ち絵画像を見て、gui_server.py 内の PLANNE
 2. Web チャットに立ち絵画像を添付し、コピーしたプロンプトを貼り付けて JSON を生成させます。
 3. 出力された JSON をコピーし、**設計JSON読込** モーダルへ貼り付けて **このJSONを適用** を押します（` ```json ... ``` ` 付きのままでも自動で読み込み、`recommended_crops` の補正とクロップ画像再生成まで行います）。
 
+### 書き出したPSDをブラウザでプレビューする
+
+[LivLiv Playerのブラウザインポーター](https://livliv-dev.github.io/player/example/import.html)にレイヤー付きPSDをドロップすると、Cubismなしでプレビューできます。約30 MiBの2K PSDで読み込み、うなずき、口パクを確認しました。この例では111レイヤーが80レイヤーに整理されました。取り込み後の構成は **Import Report** で確認できます。
+
+大きいファイルにはインポーターの上限があります。テストした8K PSD（約482 MiB）はファイルサイズ上限に達し、プロジェクトZIP（約940 MiB）は展開サイズ上限に達しました。ブラウザでの確認には、まず2K PSDをお試しください。
+
 ## ファイル構成
 - `gui_server.py` — ローカル Web サーバー・Gemini REST API 連携・プロジェクト管理・クロップ処理
 - `psd_exporter.py` — デスピル透過（緑/マゼンタ）・乗算影/加算光変換・Photoshop / Live2D 互換 PSD ライター
