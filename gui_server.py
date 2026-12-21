@@ -349,8 +349,8 @@ def compute_ref8_box(st, w: int, h: int, src: Image.Image = None):
     return (x0, y0, size)
 
 
-def build_head_decollete_ref(st):
-    """首下・肩が少し見える程度の頭部アップ1:1参照画像を生成し ref_8dir/center.png として保存する"""
+def build_head_decollete_ref(st, *, save_center=True):
+    """首下・肩が少し見える程度の頭部アップ1:1参照画像を生成する"""
     src_path = os.path.join(PROJ_DIR, "source.png")
     if not os.path.isfile(src_path):
         raise InvalidProject("先にイラストをアップロードしてください")
@@ -364,8 +364,9 @@ def build_head_decollete_ref(st):
     # Build transparent center.png and chroma-key RGB reference
     center_rgba = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     center_rgba.paste(src, (-x0, -y0))
-    ref8_dir = get_ref8_dir()
-    write_reference_image(center_rgba, Path(ref8_dir) / "center.png", reference_settings(st, "ref_8dir", "center"))
+    if save_center:
+        ref8_dir = get_ref8_dir()
+        write_reference_image(center_rgba, Path(ref8_dir) / "center.png", reference_settings(st, "ref_8dir", "center"))
 
     bg = Image.new("RGBA", (size, size), (*bg_rgb, 255))
     ref_rgb = Image.alpha_composite(bg, center_rgba).convert("RGB")
@@ -1822,13 +1823,15 @@ def load_preview_pixels(path, lid, source_key, size):
 
 def add_temple_parts(st, body):
     from temple_parts import face_bounds, backing_lock, place_profile_lock
+    if not isinstance(body, dict):
+        raise InvalidProject("リクエスト形式が無効です")
+    if body.get("revision") != REFERENCE_WORKSPACE:
+        raise InvalidProject("元画像が変わりました。側面画を読み込み直してください")
     validate_layers(st["layers"])
     layers = {l["id"]: l for l in st["layers"]}
     ids = [body.get(k) for k in ("face", "left", "right")]
     profile = body.get("mode") == "profile"
     if profile:
-        if body.get("revision") != REFERENCE_WORKSPACE:
-            raise InvalidProject("元画像が変わりました。側面画を読み込み直してください")
         if not valid_image_id(ids[0]) or ids[0] not in layers:
             raise InvalidProject("顔ベースを選択してください")
     elif not all(valid_image_id(i) and i in layers for i in ids) or ids[0] in ids[1:]:
@@ -2638,12 +2641,15 @@ class Handler(BaseHTTPRequestHandler):
             if not key:
                 raise InvalidProject("Gemini APIキーを入力するか、側面画を読み込んでください")
             with PROJECT_LOCK:
+                if CURRENT_BATCH and CURRENT_BATCH.running:
+                    self.send_json({"ok": False, "error": "一括生成が終了してから操作してください"}, 409)
+                    return
                 revision = body.get("revision")
                 check_reference_workspace(revision)
                 st = load_state()
                 if body.get("project_id") != st.get("project_id") or not st.get("source_exists"):
                     raise InvalidProject("元の立ち絵を読み込み直してください")
-                ref, _ = build_head_decollete_ref(st)
+                ref, _ = build_head_decollete_ref(st, save_center=False)
             sheet = call_gemini_image(key, body.get("image_model") or "gemini-nano-banana-3",
                                       PROFILE_PROMPT, ref, "3:2", "2K")
             with PROJECT_LOCK:

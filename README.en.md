@@ -6,6 +6,17 @@ A local Web GUI tool and prompt guide powered by the Gemini API (`gemini-4-neon`
 
 ![Live2D Parts Separation & PSD Studio Screenshot](docs/screenshot.png)
 
+## Create hidden temple hair from side profiles
+
+1. Prepare a front-facing illustration and a registered face-base layer. Open **＋ 側面画から横髪を作成** in the layer panel.
+2. Generate both side profiles using the selected Gemini image model (requires an API key and may incur charges), or load an existing two-profile sheet locally. PNG, JPEG and WebP files up to 4096 px on the long edge are supported.
+3. Check that the noses point toward the middle of the sheet and the accessories match the corresponding sides of the original illustration. Save the profile sheet if desired.
+4. Trace the left and right temple hair separately with at least three points. Follow the strands from the outer eye hairline back over the ear, excluding skin, ears, bangs and accessories. Inspect the cutout previews.
+5. Select the face base and set the strand width (10–35% of the face width, preserving the aspect ratio). Click **左右を非表示で追加** to add two hidden layers just in front of the face. Repeating the operation adds another pair.
+6. Toggle each new layer on and adjust its position and scale. Hide the layers again before PSD export. Configure their movement and visibility in the Live2D modeling software.
+
+The alternative mode **正面の横髪から簡易作成** creates backing locks by sampling the existing front-view side-hair layers without an API call.
+
 ## Key Features
 
 - **Project Management (New / Save / Load / ZIP)**

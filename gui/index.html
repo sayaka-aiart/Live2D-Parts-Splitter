@@ -1470,25 +1470,26 @@ function openTemple() {
 function closeTemple() { document.getElementById("templeModal").style.display = "none"; }
 async function makeTemple() {
   const value = key => document.getElementById("temple"+key).value;
-  const body = {project_id:state.project_id, face:value("Face"), left:value("Left"), right:value("Right"), width:Number(value("Width"))};
+  const body = {project_id:sheetProject, revision:sheetRevision, face:value("Face"), left:value("Left"), right:value("Right"), width:Number(value("Width"))};
   if(value("Mode")==="profile"){
     if(!sheetImage)return alert("側面画を生成するか読み込んでください");
-    body.mode="profile";body.project_id=sheetProject;body.revision=sheetRevision;
+    body.mode="profile";
     try{for(const side of ["left","right"])body[side]=cutProfile(sheetPoints[side]).toDataURL().split(",")[1]}
     catch(e){return alert(e.message)}
     if(!body.face)return alert("顔ベースを選択してください");
   }else if (!body.face || !body.left || !body.right) return alert("顔と左右の横髪を選択してください。");
-  closeTemple();
+  templeEl("templeSubmit").disabled = true;
   try {
     showLoading("左右の補助毛束を配置中…");
     const result = await api("/api/temple_parts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    closeTemple();
     selectedId = result.ids[0];
     await fetchState();
     setTab("single");
     setStatus("側頭部の補助パーツを左右2枚追加しました（非表示）。");
   } catch(e) {
     alert(e.message);
-  } finally { hideLoading(); }
+  } finally { templeEl("templeSubmit").disabled = false; hideLoading(); }
 }
 
 

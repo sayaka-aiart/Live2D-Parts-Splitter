@@ -17,7 +17,7 @@ class TemplePartsTest(unittest.TestCase):
         self.addCleanup(paths.stop)
         self.st = dict(width=180, height=200, project_id="t",
                        layers=[dict(id=k, name_jp=k) for k in ("lock", "face", "empty")])
-        self.body = dict(face="face", left="lock", right="lock", project_id="t")
+        self.body = dict(face="face", left="lock", right="lock", project_id="t", revision=gui.REFERENCE_WORKSPACE)
         for key, boxes in [("face", [(40,20,140,160)]), ("lock", [(28,24,59,130),(125,35,154,133)]), ("empty", [])]:
             im = Image.new("RGBA", (180,200))
             for box in boxes:
@@ -40,7 +40,7 @@ class TemplePartsTest(unittest.TestCase):
 
     def test_failure_leaves_no_half_pair(self):
         original = (self.root / "project.json").read_bytes()
-        for bad in [dict(right="empty"),dict(width=36),dict(face="../face"),dict(project_id="other")]:
+        for bad in [dict(right="empty"),dict(width=36),dict(face="../face"),dict(project_id="other"),dict(revision="old")]:
             with self.assertRaises(gui.InvalidProject):
                 gui.add_temple_parts(self.st, {**self.body, **bad})
             self.assertFalse(list(self.root.glob("temple_fill*.png")))
