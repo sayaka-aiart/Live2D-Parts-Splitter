@@ -742,6 +742,7 @@
           <button class="sm" onclick="addLayer()">+ 追加</button>
         </div>
       </div>
+      <button class="sm" data-batch-lock onclick="openTemple()" style="margin:0 14px 7px;">＋ 側面画から横髪を作成</button>
       <div id="layerList" class="layer-list" data-batch-lock></div>
     </div>
 
@@ -898,6 +899,45 @@
   </div>
 
   <!-- Import Plan JSON Modal -->
+  <div id="templeModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="templeTitle">
+    <div class="modal-card" style="width:900px;max-height:94vh">
+      <div class="modal-header"><span id="templeTitle">側面画から横髪を作成</span>
+        <button onclick="closeTemple()">閉じる</button></div>
+      <div class="modal-body" style="display:block;line-height:1.8">
+        <select id="templeMode" aria-label="作成方法" onchange="templeModeChanged()">
+          <option value="profile">側面画を生成して切り出す</option><option value="local">正面の横髪から簡易作成</option>
+        </select>
+        <div id="profileSteps">
+          <b>1　側面画を用意</b>　正面の頭部をGeminiに送信します。API利用料が発生する場合があります。<br>
+          <button id="profileGenerate" onclick="generateProfile()">左右の側面画を生成</button>
+          または <input type="file" id="profileFile" accept="image/png,image/jpeg,image/webp" onchange="readProfile(this)">
+          <a id="profileSave" style="color:var(--accent,#b6beff)" download="side-profiles.png" hidden>側面画を保存</a>
+          <div id="profileEditor" hidden>
+            <b>2　毛束を囲む</b>　左の顔は鼻が右向き、右の顔は鼻が左向き。飾りの左右も確認してください。<br>
+            <select id="profileSide" aria-label="切り出す側" onchange="drawProfile()"><option value="left">画面左の横髪</option><option value="right">画面右の横髪</option></select>
+            <button onclick="profileUndo(false)">1点戻す</button> <button onclick="profileUndo(true)">選択側をクリア</button>
+            <div>目尻の生え際から耳の後ろへ続く髪を順にクリック。耳・肌・髪飾りは除外します。3点以上で自動的に閉じます。</div>
+            <canvas id="profileCanvas" style="width:100%;cursor:crosshair;display:block"></canvas>
+            <div style="display:flex;align-items:center;gap:12px;background:#363643;padding:6px;color:white">
+              左 <canvas id="profileLeft" width="100" height="108"></canvas> 右 <canvas id="profileRight" width="100" height="108"></canvas>
+              <span id="profileCount" role="status"></span>
+            </div>
+          </div>
+          <b>3　正面の顔に合わせる</b>
+        </div>
+        <label for="templeFace">顔ベース（肌と輪郭のみ）</label><select id="templeFace"></select>
+        <div id="quickTemple" hidden>
+        <label for="templeLeft">画面左の横髪</label><select id="templeLeft"></select>
+        <label for="templeRight">画面右の横髪</label><select id="templeRight"></select>
+        </div>
+        <label>毛束の幅（顔幅に対する割合） <output id="templePct">22%</output></label>
+        <input aria-label="毛束の幅" id="templeWidth" type="range" min="10" max="35" value="22" oninput="document.getElementById('templePct').value=this.value+'%'">
+        <div>顔のすぐ手前に非表示で2枚追加します。既存のパーツは残ります。表示をオンにして位置を確認してください。</div>
+      </div>
+      <div class="modal-footer"><button class="primary" id="templeSubmit" onclick="makeTemple()">左右を非表示で追加</button></div>
+    </div>
+  </div>
+
   <div id="importPlanModal" class="modal-backdrop" onclick="if(event.target===this) closeImportPlanModal()">
     <div class="modal-card" style="width:620px;">
       <div class="modal-header">
@@ -1321,6 +1361,136 @@ async function clearSelectedPartImage() {
   setStatus("選択レイヤーの画像をクリアしました。");
   refreshComposite().catch(showPreviewError);
 }
+
+const templeEl = id => document.getElementById(id);
+let sheetImage=null, sheetPoints={left:[],right:[]}, sheetRevision, sheetProject;
+function templeModeChanged(){
+  const profile=templeEl("templeMode").value==="profile";
+  templeEl("quickTemple").hidden=profile;
+  templeEl("profileSteps").hidden=!profile;
+}
+function resetProfile(){
+  sheetImage=null; sheetPoints={left:[],right:[]};
+  templeEl("profileSide").value="left";
+  templeEl("profileSave").hidden=templeEl("profileEditor").hidden=true;
+  templeEl("profileSave").removeAttribute("href");
+}
+async function setProfile(url,revision){
+  const image=new Image(); image.src=url; await image.decode();
+  if(revision!==sheetRevision)throw Error("プロジェクトが変わりました");
+  if(Math.max(image.width,image.height)>4096)throw Error("側面画は長辺4096px以内にしてください");
+  resetProfile(); sheetImage=image;
+  const canvas=templeEl("profileCanvas");
+  canvas.width=image.width; canvas.height=image.height;
+  templeEl("profileSave").href=url;
+  templeEl("profileSave").hidden=templeEl("profileEditor").hidden=false;
+  drawProfile();
+}
+async function readProfile(input){
+  const file=input.files[0],rev=sheetRevision;input.value="";
+  if(!file)return;
+  try{
+    if(!/^image\/(png|jpeg|webp)$/.test(file.type))throw Error("PNG・JPEG・WebPを使用してください");
+    const url=URL.createObjectURL(file);
+    try{
+      const src=new Image();src.src=url;await src.decode();
+      if(Math.max(src.width,src.height)>4096)throw Error("長辺4096px以内の画像を使用してください");
+      const c=document.createElement("canvas");c.width=src.width;c.height=src.height;
+      c.getContext("2d").drawImage(src,0,0);await setProfile(c.toDataURL(),rev);
+    }finally{URL.revokeObjectURL(url)}
+  }catch(e){alert(e.message)}
+}
+async function generateProfile(){
+  const rev=sheetRevision,btn=templeEl("profileGenerate");
+  btn.disabled=true;btn.textContent="側面画を生成中…";templeEl("profileFile").disabled=true;
+  try{
+    const result=await api("/api/temple_profile",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({project_id:sheetProject,revision:rev,api_key:templeEl("apiKey").value.trim(),image_model:templeEl("imageModel").value.trim()})});
+    await setProfile("data:image/png;base64,"+result.png,rev);
+  }catch(e){alert(e.message)}
+  finally{btn.disabled=false;btn.textContent="左右の側面画を生成";templeEl("profileFile").disabled=false}
+}
+function profileUndo(all){
+  const pts=sheetPoints[templeEl("profileSide").value];if(all)pts.length=0;else pts.pop();drawProfile();
+}
+function traceProfile(ctx,pts){
+  ctx.beginPath();pts.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.closePath();
+}
+function cutProfile(pts){
+  if(pts.length<3)throw Error("左右それぞれ3点以上で囲んでください");
+  const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]),x=Math.min(...xs),y=Math.min(...ys);
+  const c=document.createElement("canvas");c.width=Math.max(...xs)-x;c.height=Math.max(...ys)-y;
+  if(Math.min(c.width,c.height)<4)throw Error("毛束の範囲が小さすぎます");
+  const ctx=c.getContext("2d");ctx.translate(-x,-y);traceProfile(ctx,pts);ctx.clip();ctx.drawImage(sheetImage,0,0);
+  return c;
+}
+function drawProfile(){
+  if(!sheetImage)return;
+  const canvas=templeEl("profileCanvas"),ctx=canvas.getContext("2d"),unit=canvas.width/750;
+  ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(sheetImage,0,0);
+  for(const side of ["left","right"]){
+    const pts=sheetPoints[side],color=side==="left"?"#00a4be":"#cf4279";
+    ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=unit*1.6;
+    traceProfile(ctx,pts);ctx.stroke();
+    for(const [x,y] of pts){ctx.beginPath();ctx.arc(x,y,unit*2.8,0,Math.PI*2);ctx.fill()}
+    const pre=templeEl(side==="left"?"profileLeft":"profileRight").getContext("2d");
+    pre.clearRect(0,0,100,108);
+    if(pts.length>=3){
+      let c;try{c=cutProfile(pts)}catch{continue}
+      const k=Math.min(100/c.width,108/c.height);pre.drawImage(c,(100-k*c.width)/2,0,c.width*k,c.height*k);
+    }
+  }
+  templeEl("profileCount").textContent="左 "+sheetPoints.left.length+"点 ／ 右 "+sheetPoints.right.length+"点";
+}
+templeEl("profileCanvas").onclick=e=>{
+  const canvas=e.currentTarget,box=canvas.getBoundingClientRect();
+  sheetPoints[templeEl("profileSide").value].push([Math.round((e.clientX-box.left)*canvas.width/box.width),Math.round((e.clientY-box.top)*canvas.height/box.height)]);
+  drawProfile();
+};
+function openTemple() {
+  if(sheetRevision!==state.temple_revision||sheetProject!==state.project_id)resetProfile();
+  sheetRevision=state.temple_revision;sheetProject=state.project_id;
+  templeModeChanged();
+  const images = state.layers.filter(l => l.has_image && !l.id.startsWith("temple_fill_"));
+  if (!images.length) return alert("先に顔ベースを用意してください。");
+  const hair = images.filter(l => /横髪|もみあげ|sidelock|side[_ -]?hair/i.test(l.name_jp+" "+l.id)
+    && !/影|飾り|shadow/.test(l.name_jp));
+  const candidates = {
+    Face: images.find(l => /顔ベース|顔の輪郭|顔の肌|face[_ -]?(base|skin)/i.test(l.name_jp+" "+l.id)),
+    Left: hair.find(l => /左|left|_l$/i.test(l.name_jp+" "+l.id)) || hair.find(l => /左右|両側/.test(l.name_jp)),
+    Right: hair.find(l => /右|right|_r$/i.test(l.name_jp+" "+l.id)) || hair.find(l => /左右|両側/.test(l.name_jp))
+  };
+  for (const [key, guess] of Object.entries(candidates)) {
+    const select = document.getElementById("temple"+key);
+    select.replaceChildren(new Option("選択してください",""), ...images.map(l => new Option(l.name_jp,l.id)));
+    select.value = guess?.id || "";
+  }
+  document.getElementById("templeModal").style.display = "flex";
+}
+function closeTemple() { document.getElementById("templeModal").style.display = "none"; }
+async function makeTemple() {
+  const value = key => document.getElementById("temple"+key).value;
+  const body = {project_id:state.project_id, face:value("Face"), left:value("Left"), right:value("Right"), width:Number(value("Width"))};
+  if(value("Mode")==="profile"){
+    if(!sheetImage)return alert("側面画を生成するか読み込んでください");
+    body.mode="profile";body.project_id=sheetProject;body.revision=sheetRevision;
+    try{for(const side of ["left","right"])body[side]=cutProfile(sheetPoints[side]).toDataURL().split(",")[1]}
+    catch(e){return alert(e.message)}
+    if(!body.face)return alert("顔ベースを選択してください");
+  }else if (!body.face || !body.left || !body.right) return alert("顔と左右の横髪を選択してください。");
+  closeTemple();
+  try {
+    showLoading("左右の補助毛束を配置中…");
+    const result = await api("/api/temple_parts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    selectedId = result.ids[0];
+    await fetchState();
+    setTab("single");
+    setStatus("側頭部の補助パーツを左右2枚追加しました（非表示）。");
+  } catch(e) {
+    alert(e.message);
+  } finally { hideLoading(); }
+}
+
 
 async function decomposeBackHair() {
   const id = selectedId;

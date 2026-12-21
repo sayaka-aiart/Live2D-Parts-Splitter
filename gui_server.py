@@ -1820,6 +1820,70 @@ def load_preview_pixels(path, lid, source_key, size):
     return img
 
 
+def add_temple_parts(st, body):
+    from temple_parts import face_bounds, backing_lock, place_profile_lock
+    validate_layers(st["layers"])
+    layers = {l["id"]: l for l in st["layers"]}
+    ids = [body.get(k) for k in ("face", "left", "right")]
+    profile = body.get("mode") == "profile"
+    if profile:
+        if body.get("revision") != REFERENCE_WORKSPACE:
+            raise InvalidProject("元画像が変わりました。側面画を読み込み直してください")
+        if not valid_image_id(ids[0]) or ids[0] not in layers:
+            raise InvalidProject("顔ベースを選択してください")
+    elif not all(valid_image_id(i) and i in layers for i in ids) or ids[0] in ids[1:]:
+        raise InvalidProject("顔と横髪のレイヤーを選択してください")
+    if body.get("project_id") != st.get("project_id"):
+        raise InvalidProject("プロジェクトが変わりました。再度選択してください")
+    width = body.get("width", 22)
+    if type(width) is not int or not 10 <= width <= 35:
+        raise InvalidProject("幅は顔幅の10〜35%にしてください")
+    def source(i):
+        layer = layers[i]
+        path = Path(PARTS_OUT_DIR) / (i + ".png")
+        if not path.is_file():
+            raise InvalidProject("画像がありません: " + layer["name_jp"])
+        return load_layer_canvas(path, (st["width"], st["height"]),
+            round(layer.get("offset_x", 0)), round(layer.get("offset_y", 0)),
+            layer.get("scale", 1), Image.Resampling.LANCZOS)
+
+    tag = uuid4().hex[:10]
+    parts = []
+    for side, label in (("left","左"), ("right","右")):
+        parts.append(dict(id=f"temple_fill_{side}_{tag}", name_jp=f"側頭部・回り込み補助（画面{label}）",
+            crop_source="head_crop", blend_mode="normal", visible=False, opacity=255,
+            part_task=f"Only the hidden temple hair above the ear on the viewer's {side}.",
+            inpaint_instruction="Keep the ear and skin out of the hair texture.", has_image=True))
+    index = list(layers).index(ids[0])
+    new = dict(st, layers=st["layers"][:index]+parts+st["layers"][index:])
+    validate_layers(new["layers"])
+    created = []
+    try:
+        bounds = face_bounds(source(ids[0]))
+        for part, i, side in zip(parts, ids[1:], ("left", "right")):
+            if profile:
+                result = place_profile_lock(i, (st["width"], st["height"]), bounds, side, width)
+            else:
+                result = backing_lock(source(i), bounds, side, width)
+            path = Path(PARTS_OUT_DIR) / (part["id"]+".png")
+            with path.open("xb") as f:
+                created.append(path)
+                result.save(f, format="PNG", compress_level=1)
+            del result
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=PROJ_DIR, delete=False) as f:
+            created.append(Path(f.name))
+            json.dump(new, f, ensure_ascii=False, indent=2)
+        os.replace(f.name, STATE_PATH)
+    except Exception as exc:
+        for path in created:
+            path.unlink(missing_ok=True)
+        if isinstance(exc, ValueError):
+            raise InvalidProject(str(exc)) from exc
+        raise
+    return [p["id"] for p in parts]
+
+
+
 def load_layer_canvas(path, size, offset_x, offset_y, scale, resample):
     with Image.open(path) as source:
         img = source if source.mode == "RGBA" else source.convert("RGBA")
@@ -2243,6 +2307,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/state":
             st = load_state()
+            st["temple_revision"] = REFERENCE_WORKSPACE
             for l in st["layers"]:
                 l["has_image"] = os.path.exists(os.path.join(PARTS_OUT_DIR, f"{l['id']}.png"))
             st["genai_installed"] = True  # Direct REST API via requests (no google-genai SDK required)
@@ -2551,6 +2616,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/export_psd":
             self.handle_export_psd()
             return
+        if path == "/api/temple_profile":
+            self.handle_temple_profile()
+            return
         if path == "/api/ref_8dir/generate":
             self.handle_ref8_generate()
             return
@@ -2559,6 +2627,34 @@ class Handler(BaseHTTPRequestHandler):
             return
         with PROJECT_LOCK:
             self.handle_post(path)
+
+    def handle_temple_profile(self):
+        from temple_parts import PROFILE_PROMPT
+        try:
+            body = self.read_json_body()
+            if not isinstance(body, dict):
+                raise InvalidProject("リクエスト形式が無効です")
+            key = body.get("api_key") or os.environ.get("GEMINI_API_KEY", "")
+            if not key:
+                raise InvalidProject("Gemini APIキーを入力するか、側面画を読み込んでください")
+            with PROJECT_LOCK:
+                revision = body.get("revision")
+                check_reference_workspace(revision)
+                st = load_state()
+                if body.get("project_id") != st.get("project_id") or not st.get("source_exists"):
+                    raise InvalidProject("元の立ち絵を読み込み直してください")
+                ref, _ = build_head_decollete_ref(st)
+            sheet = call_gemini_image(key, body.get("image_model") or "gemini-nano-banana-3",
+                                      PROFILE_PROMPT, ref, "3:2", "2K")
+            with PROJECT_LOCK:
+                check_reference_workspace(revision)
+            self.send_json({"ok": True, "png": pil_to_b64_png(sheet)})
+        except ReferenceContextChanged as exc:
+            self.send_json({"ok": False, "error": str(exc)}, 409)
+        except (InvalidProject, ValueError, GeminiError, SafetyBlockError) as exc:
+            self.send_json({"ok": False, "error": str(exc)}, 400)
+        except Exception:
+            self.send_json({"ok": False, "error": "側面画を生成できませんでした"}, 500)
 
     def handle_ref_expr_generate(self):
         try:
@@ -3113,6 +3209,11 @@ class Handler(BaseHTTPRequestHandler):
                 save_state(st)
                 build_bg_and_crops(st)
                 self.send_json({"ok": True, "width": orig_img.size[0], "height": orig_img.size[1]})
+                return
+
+            if path == "/api/temple_parts":
+                ids = add_temple_parts(load_state(), body)
+                self.send_json({"ok": True, "ids": ids})
                 return
 
             if path == "/api/update_state":
